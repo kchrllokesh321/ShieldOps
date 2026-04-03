@@ -1,0 +1,19 @@
+services:
+  ollama:
+    image: ollama/ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ./ollama-data:/root/.ollama
+    container_name: shieldops-ollama
+
+  scanner:
+    build: .
+    container_name: shieldops-scanner
+    depends_on:
+      - ollama
+    volumes:
+      - ./trivy-output:/output
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - TRIVY_NO_PROGRESS=true

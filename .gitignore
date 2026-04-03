@@ -1,0 +1,7 @@
+ollama-data/
+trivy-output/
+__pycache__/
+*.pyc
+.env
+.DS_Store
+Thumbs.db
