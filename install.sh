@@ -17,7 +17,6 @@ NC='\033[0m'
 
 OLLAMA_CONTAINER="shieldops-ollama"
 OLLAMA_MODEL="qwen3.5:4b"
-SHIELDOPS_IMAGE="shieldops/shieldops:latest"
 OLLAMA_VOLUME="shieldops-models"
 
 print_banner() {
@@ -30,7 +29,7 @@ print_banner() {
   echo "  ███████║██║  ██║██║███████╗███████╗ ██████╔╝╚██████╔╝██║     ███████║"
   echo "  ╚══════╝╚═╝  ╚═╝╚═╝╚══════╝╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚══════╝"
   echo -e "${NC}"
-  echo -e "  ${BOLD}AI-powered DevSecOps platform.${NC}"
+  echo -e "  ${BOLD}AI-powered DevSecOps platform — inspired by NemoClaw${NC}"
   echo -e "  ${CYAN}Scan. Explain. Fix. Enforce.${NC}"
   echo ""
 }
@@ -68,24 +67,46 @@ check_docker() {
 start_ollama() {
   step "Setting up Ollama (local AI engine)..."
 
+  # If already running — skip everything
   if docker ps --format '{{.Names}}' | grep -q "^${OLLAMA_CONTAINER}$"; then
     success "Ollama already running"
-  else
-    if docker ps -a --format '{{.Names}}' | grep -q "^${OLLAMA_CONTAINER}$"; then
-      step "Restarting existing Ollama container..."
-      docker start $OLLAMA_CONTAINER
-    else
-      step "Starting Ollama container..."
-      docker run -d \
-        --name $OLLAMA_CONTAINER \
-        -v $OLLAMA_VOLUME:/root/.ollama \
-        -p 11434:11434 \
-        --restart unless-stopped \
-        ollama/ollama
-    fi
-    sleep 3
-    success "Ollama started"
+    return
   fi
+
+  # Remove old broken/stopped container if exists
+  if docker ps -a --format '{{.Names}}' | grep -q "^${OLLAMA_CONTAINER}$"; then
+    step "Removing old Ollama container..."
+    docker rm -f $OLLAMA_CONTAINER
+  fi
+
+  # Remove conflicting volume if exists
+  if docker volume ls --format '{{.Name}}' | grep -q "^${OLLAMA_VOLUME}$"; then
+    step "Cleaning up old volume..."
+    docker volume rm $OLLAMA_VOLUME
+  fi
+
+  step "Starting Ollama container..."
+  docker run -d \
+    --name $OLLAMA_CONTAINER \
+    -v $OLLAMA_VOLUME:/root/.ollama \
+    -p 11434:11434 \
+    --restart unless-stopped \
+    ollama/ollama
+
+  # Wait for Ollama to be ready
+  step "Waiting for Ollama to be ready..."
+  sleep 5
+
+  # Health check — retry up to 10 times
+  for i in $(seq 1 10); do
+    if docker exec $OLLAMA_CONTAINER ollama list &>/dev/null; then
+      success "Ollama started"
+      return
+    fi
+    sleep 2
+  done
+
+  fail "Ollama failed to start. Run: docker logs $OLLAMA_CONTAINER"
 }
 
 # ── Pull AI model ──
@@ -102,11 +123,20 @@ pull_model() {
   fi
 }
 
-# ── Pull ShieldOps scanner image ──
-pull_scanner() {
-  step "Pulling ShieldOps scanner..."
-  docker pull $SHIELDOPS_IMAGE
-  success "ShieldOps ready"
+# ── Build ShieldOps scanner image ──
+build_scanner() {
+  step "Setting up ShieldOps scanner..."
+
+  if docker images --format '{{.Repository}}:{{.Tag}}' | grep -q "shieldops/shieldops:latest"; then
+    success "ShieldOps scanner already built"
+  else
+    step "Building ShieldOps scanner from GitHub..."
+    git clone https://github.com/kchrllokesh321/ShieldOps.git /tmp/shieldops-build 2>/dev/null || \
+    (cd /tmp/shieldops-build && git pull)
+    docker build -t shieldops/shieldops:latest /tmp/shieldops-build
+    rm -rf /tmp/shieldops-build
+    success "ShieldOps scanner built"
+  fi
 }
 
 # ── Create shieldops wrapper command ──
@@ -117,32 +147,30 @@ create_command() {
 docker run --rm \
   --network host \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  -v "$(pwd)/trivy-output:/output" \
   shieldops/shieldops:latest "$@"'
 
   # Linux / macOS
   if [[ "$OSTYPE" == "linux-gnu"* ]] || [[ "$OSTYPE" == "darwin"* ]]; then
     echo "$WRAPPER_CONTENT" | sudo tee /usr/local/bin/shieldops > /dev/null
     sudo chmod +x /usr/local/bin/shieldops
-    success "Command installed: shieldops scan <image>"
+    success "Command installed → shieldops scan <image>"
 
-  # Windows Git Bash
+  # Windows Git Bash / MSYS
   elif [[ "$OSTYPE" == "msys"* ]] || [[ "$OSTYPE" == "cygwin"* ]]; then
     mkdir -p "$HOME/bin"
     echo "$WRAPPER_CONTENT" > "$HOME/bin/shieldops"
     chmod +x "$HOME/bin/shieldops"
-    warn "On Windows, run scans with:"
-    echo ""
-    echo -e "  ${CYAN}docker run --rm --network host -v /var/run/docker.sock:/var/run/docker.sock shieldops/shieldops:latest scan <image>${NC}"
+    success "Command installed → shieldops scan <image>"
+    warn "If 'shieldops' is not found, add ~/bin to your PATH"
   fi
 }
 
 # ── Print final instructions ──
 print_done() {
   echo ""
-  echo -e "${GREEN}${BOLD}══════════════════════════════════════════════${NC}"
+  echo -e "${GREEN}${BOLD}══════════════════════════════════════════════════════${NC}"
   echo -e "${GREEN}${BOLD}  ShieldOps installed successfully!${NC}"
-  echo -e "${GREEN}${BOLD}══════════════════════════════════════════════${NC}"
+  echo -e "${GREEN}${BOLD}══════════════════════════════════════════════════════${NC}"
   echo ""
   echo -e "  ${BOLD}Run your first scan:${NC}"
   echo -e "  ${CYAN}shieldops scan alpine/ollama${NC}"
@@ -151,6 +179,11 @@ print_done() {
   echo -e "  ${CYAN}shieldops scan nginx:latest${NC}"
   echo -e "  ${CYAN}shieldops scan node:20${NC}"
   echo -e "  ${CYAN}shieldops scan your-org/your-image:tag${NC}"
+  echo ""
+  echo -e "  ${BOLD}If shieldops command not found, use:${NC}"
+  echo -e "  ${CYAN}docker run --rm --network host \\"
+  echo -e "    -v /var/run/docker.sock:/var/run/docker.sock \\"
+  echo -e "    shieldops/shieldops:latest scan alpine/ollama${NC}"
   echo ""
   echo -e "  ${BOLD}GitHub:${NC} https://github.com/kchrllokesh321/ShieldOps"
   echo ""
@@ -161,6 +194,6 @@ print_banner
 check_docker
 start_ollama
 pull_model
-pull_scanner
+build_scanner
 create_command
 print_done
