@@ -10,8 +10,9 @@ EXPLAINER_MODEL = "qwen3.5:0.8b"
 OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "localhost")
 OLLAMA_URL  = f"http://{OLLAMA_HOST}:11434/api/generate"
 
+# ── Trivy scan ──
 def run_trivy(image):
-    print(f"\n[shieldops] Scanning {image} ...\n")
+    print(f"[shieldops] Scanning {image} with Trivy...", flush=True)
     result = subprocess.run([
         "trivy", "image",
         "--format", "json",
@@ -23,13 +24,13 @@ def run_trivy(image):
     if not result.stdout.strip():
         print(f"[!] Trivy error: {result.stderr[:300]}")
         sys.exit(1)
-
     try:
         return json.loads(result.stdout)
     except json.JSONDecodeError:
         print("[!] Could not parse Trivy output")
         sys.exit(1)
 
+# ── Parse CVEs ──
 def parse_cves(trivy_data):
     cves = []
     for result in trivy_data.get("Results", []):
@@ -39,50 +40,86 @@ def parse_cves(trivy_data):
                 "pkg":      vuln.get("PkgName", ""),
                 "severity": vuln.get("Severity", "UNKNOWN"),
                 "fixed":    vuln.get("FixedVersion", "not fixed"),
-                "desc":     vuln.get("Description", "")[:300]
+                "desc":     vuln.get("Description", "")[:250]
             })
     return cves
 
+# ── Score ──
 def score(cves):
     weights = {"CRITICAL": 10, "HIGH": 5, "MEDIUM": 2, "LOW": 1}
     penalty = sum(weights.get(c["severity"], 0) for c in cves)
     return max(0, 100 - penalty)
 
-def warmup_ollama():
-    # Send a tiny request first to wake up the model
-    # First call after idle can take 30-60s to load model into memory
-    print("[shieldops] Warming up AI model...")
-    try:
-        requests.post(OLLAMA_URL, json={
-            "model": EXPLAINER_MODEL,
-            "prompt": "hi",
-            "stream": False
-        }, timeout=120)
-    except Exception:
-        pass  # Warmup failure is fine, real call will retry
-
-def ask_ollama(prompt, model):
+# ── Stream AI response token by token ──
+def ask_ollama_stream(prompt):
     try:
         resp = requests.post(OLLAMA_URL, json={
-            "model": model,
+            "model": EXPLAINER_MODEL,
             "prompt": prompt,
-            "stream": False
-        }, timeout=180)  # 3 minutes — enough for cold model load
-        return resp.json().get("response", "").strip()
-    except requests.exceptions.Timeout:
-        return "AI timed out — Ollama may be loading model. Try again in 30 seconds."
-    except Exception as e:
-        return f"AI unavailable: {e}"
+            "stream": True
+        }, timeout=90, stream=True)
 
+        for line in resp.iter_lines():
+            if line:
+                try:
+                    chunk = json.loads(line)
+                    token = chunk.get("response", "")
+                    print(token, end="", flush=True)
+                    if chunk.get("done"):
+                        break
+                except Exception:
+                    continue
+        print()
+
+    except requests.exceptions.Timeout:
+        print("[timed out — Ollama busy]")
+    except KeyboardInterrupt:
+        print("\n[scan interrupted by user]")
+        sys.exit(0)
+    except Exception as e:
+        print(f"[AI unavailable: {e}]")
+
+# ── Explain one CVE ──
 def explain_cve(cve):
     prompt = (
         f"CVE: {cve['id']} in package {cve['pkg']}.\n"
         f"Description: {cve['desc']}\n\n"
-        f"In exactly 2 short sentences: what can an attacker do?\n"
-        f"Then in 1 sentence: what is the exact fix?"
+        f"In 2 short sentences: what can an attacker do? "
+        f"Then 1 sentence: what is the exact fix?"
     )
-    return ask_ollama(prompt, EXPLAINER_MODEL)
+    ask_ollama_stream(prompt)
 
+# ── Print section of CVEs with AI ──
+def print_section(label, cves, explain_count):
+    total = len(cves)
+    show  = min(explain_count, total)
+
+    print(f"[{label} — {total} found, {show} explained]\n")
+    for cve in cves[:show]:
+        print(f"  CVE : {cve['id']}")
+        print(f"  Pkg : {cve['pkg']}")
+        print(f"  Fix : {cve['fixed']}")
+        print(f"  AI  : ", end="", flush=True)
+        explain_cve(cve)
+        print()
+
+    if total > show:
+        extra_ids = ", ".join(c['id'] for c in cves[show:show+5])
+        more = total - show
+        suffix = f" and {more - 5} more..." if more > 5 else ""
+        print(f"  + {more} more {label}: {extra_ids}{suffix}\n")
+
+# ── List Low CVEs (no AI needed) ──
+def print_low_section(lows):
+    total = len(lows)
+    print(f"[LOW — {total} found — no AI needed for low risk]\n")
+    for cve in lows[:8]:
+        print(f"  {cve['id']} | {cve['pkg']} | fix: {cve['fixed']}")
+    if total > 8:
+        print(f"  + {total - 8} more Low severity CVEs")
+    print()
+
+# ── Full report ──
 def print_report(image, cves, security_score):
     criticals = [c for c in cves if c["severity"] == "CRITICAL"]
     highs     = [c for c in cves if c["severity"] == "HIGH"]
@@ -91,26 +128,60 @@ def print_report(image, cves, security_score):
 
     status = "GOOD" if security_score >= 70 else "NEEDS ATTENTION"
 
+    # Print full summary instantly — before any AI calls
+    print()
     print("=" * 60)
     print(f"  ShieldOps Security Report")
     print(f"  Image  : {image}")
     print(f"  Score  : {security_score}/100  [{status}]")
-    print(f"  Scorer : {SCORER_MODEL} | Explainer: {EXPLAINER_MODEL}")
+    print(f"  AI     : {EXPLAINER_MODEL} (streaming)")
     print("=" * 60)
     print(f"  CRITICAL : {len(criticals)}")
     print(f"  HIGH     : {len(highs)}")
     print(f"  MEDIUM   : {len(mediums)}")
     print(f"  LOW      : {len(lows)}")
     print("=" * 60)
+    print()
+
+    if not cves:
+        print("  No vulnerabilities found — image is clean!")
+        return
+
+    # AI explains top N per severity — capped to keep it fast
+    # More CVEs = fewer explained per group to avoid timeout
+    total = len(cves)
+    if total > 500:
+        # Very large image like node:20 — explain only top 1 per group
+        c_count, h_count, m_count = 1, 1, 1
+    elif total > 100:
+        # Medium-large image
+        c_count, h_count, m_count = 2, 2, 1
+    else:
+        # Normal image
+        c_count, h_count, m_count = 3, 3, 2
+
+    print(f"[shieldops] AI explaining top vulnerabilities (streaming)...\n")
 
     if criticals:
-        print("\n[CRITICAL CVEs — AI Explanations]\n")
-        for cve in criticals[:3]:
-            print(f"  {cve['id']} | {cve['pkg']} | fix: {cve['fixed']}")
-            print(f"  AI: {explain_cve(cve)}")
-            print()
-    elif not cves:
-        print("\n  No vulnerabilities found — image is clean!\n")
+        print_section("CRITICAL", criticals, c_count)
+
+    if highs:
+        print_section("HIGH", highs, h_count)
+
+    if mediums:
+        print_section("MEDIUM", mediums, m_count)
+
+    if lows:
+        print_low_section(lows)
+
+    print("=" * 60)
+    print(f"  Scan complete.")
+    if criticals:
+        print(f"  Action: Fix {len(criticals)} Critical CVEs first.")
+    elif highs:
+        print(f"  Action: Fix {len(highs)} High CVEs first.")
+    print("=" * 60)
+    print()
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
@@ -123,13 +194,15 @@ if __name__ == "__main__":
     else:
         image = sys.argv[1]
 
-    data      = run_trivy(image)
-    cves      = parse_cves(data)
-    sec_score = score(cves)
+    try:
+        # Step 1 — Trivy scans fast (seconds)
+        data      = run_trivy(image)
+        cves      = parse_cves(data)
+        sec_score = score(cves)
 
-    # Warm up model before explaining CVEs
-    criticals = [c for c in cves if c["severity"] == "CRITICAL"]
-    if criticals:
-        warmup_ollama()
+        # Step 2 — Print report + stream AI immediately
+        print_report(image, cves, sec_score)
 
-    print_report(image, cves, sec_score)
+    except KeyboardInterrupt:
+        print("\n\n[shieldops] Scan cancelled by user.")
+        sys.exit(0)
