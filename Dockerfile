@@ -1,9 +1,7 @@
 FROM python:3.11-slim
 
-RUN apt-get update && apt-get install -y curl wget && \
-    curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin && \
-    pip install requests && \
-    rm -rf /var/lib/apt/lists/*
+# Only requests needed — Trivy runs as a Docker container, not installed here
+RUN pip install requests --no-cache-dir
 
 WORKDIR /app
 COPY scanner.py .
