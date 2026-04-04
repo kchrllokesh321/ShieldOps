@@ -1,11 +1,15 @@
 import subprocess
 import json
 import sys
+import os
 import requests
 
 SCORER_MODEL    = "qwen2.5:0.5b"
 EXPLAINER_MODEL = "qwen3.5:0.8b"
-OLLAMA_URL      = "http://ollama:11434/api/generate"
+
+# Works both standalone (localhost) and inside docker-compose (ollama hostname)
+OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "localhost")
+OLLAMA_URL  = f"http://{OLLAMA_HOST}:11434/api/generate"
 
 def run_trivy(image):
     print(f"\n[shieldops] Scanning {image} ...\n")
@@ -102,9 +106,6 @@ if __name__ == "__main__":
         print("Example: shieldops scan nginx:latest")
         sys.exit(1)
 
-    # Handle both:
-    # shieldops scan nginx:latest  → argv[1]="scan" argv[2]="nginx:latest"
-    # shieldops nginx:latest       → argv[1]="nginx:latest"
     if sys.argv[1] == "scan" and len(sys.argv) >= 3:
         image = sys.argv[2]
     else:

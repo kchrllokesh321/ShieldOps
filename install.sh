@@ -46,14 +46,17 @@ detect_os() {
     OS_TYPE="windows"
     DOCKER_SOCK="//var/run/docker.sock"
     CMD_PATH="$HOME/bin/shieldops"
+    OLLAMA_HOST="host.docker.internal"
   elif [[ "$OSTYPE" == "darwin"* ]]; then
     OS_TYPE="mac"
     DOCKER_SOCK="/var/run/docker.sock"
     CMD_PATH="/usr/local/bin/shieldops"
+    OLLAMA_HOST="host.docker.internal"
   else
     OS_TYPE="linux"
     DOCKER_SOCK="/var/run/docker.sock"
     CMD_PATH="/usr/local/bin/shieldops"
+    OLLAMA_HOST="172.17.0.1"
   fi
 }
 
@@ -225,16 +228,17 @@ create_command() {
 
   if [[ "$OS_TYPE" == "windows" ]]; then
     mkdir -p "$HOME/bin"
-    cat > "$HOME/bin/shieldops" << 'WINCMD'
+    cat > "$HOME/bin/shieldops" << WINCMD
 #!/bin/bash
-if [ "${1}" = "uninstall" ]; then
+if [ "\${1}" = "uninstall" ]; then
   curl -fsSL https://raw.githubusercontent.com/kchrllokesh321/ShieldOps/main/install.sh | bash -s -- --uninstall
   exit 0
 fi
-docker run --rm \
-  -v //var/run/docker.sock:/var/run/docker.sock \
-  --network host \
-  shieldops/shieldops:latest "$@"
+docker run --rm \\
+  -v //var/run/docker.sock:/var/run/docker.sock \\
+  -e OLLAMA_HOST=host.docker.internal \\
+  --network host \\
+  shieldops/shieldops:latest "\$@"
 WINCMD
     chmod +x "$HOME/bin/shieldops"
     export PATH="$HOME/bin:$PATH"
@@ -242,16 +246,17 @@ WINCMD
     warn "To make permanent: echo 'export PATH=\$HOME/bin:\$PATH' >> ~/.bashrc && source ~/.bashrc"
 
   else
-    cat > /tmp/shieldops-cmd << 'LINCMD'
+    cat > /tmp/shieldops-cmd << LINCMD
 #!/bin/bash
-if [ "${1}" = "uninstall" ]; then
+if [ "\${1}" = "uninstall" ]; then
   curl -fsSL https://raw.githubusercontent.com/kchrllokesh321/ShieldOps/main/install.sh | bash -s -- --uninstall
   exit 0
 fi
-docker run --rm \
-  -v /var/run/docker.sock:/var/run/docker.sock \
-  --network host \
-  shieldops/shieldops:latest "$@"
+docker run --rm \\
+  -v /var/run/docker.sock:/var/run/docker.sock \\
+  -e OLLAMA_HOST=${OLLAMA_HOST} \\
+  --network host \\
+  shieldops/shieldops:latest "\$@"
 LINCMD
     sudo mv /tmp/shieldops-cmd $CMD_PATH
     sudo chmod +x $CMD_PATH
@@ -278,22 +283,17 @@ print_done() {
   echo -e "  ${BOLD}Uninstall everything:${NC}"
   echo -e "  ${CYAN}shieldops uninstall${NC}"
   echo ""
-  if [[ "$OS_TYPE" == "windows" ]]; then
-    echo -e "  ${BOLD}Windows fallback if shieldops not found:${NC}"
-    echo -e "  ${CYAN}docker run --rm -v //var/run/docker.sock:/var/run/docker.sock --network host shieldops/shieldops:latest scan alpine/ollama${NC}"
-    echo ""
-  fi
   echo -e "  ${BOLD}GitHub:${NC} https://github.com/kchrllokesh321/ShieldOps"
   echo ""
 }
 
-# ── Entry point — handle --uninstall flag ──
+# ── Entry point ──
 if [[ "$1" == "--uninstall" ]] || [[ "$1" == "uninstall" ]]; then
   detect_os
   uninstall
 fi
 
-# ── Main install flow ──
+# ── Main ──
 print_banner
 detect_os
 check_docker
