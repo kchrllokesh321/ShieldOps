@@ -10,7 +10,6 @@ OLLAMA_URL      = "http://ollama:11434/api/generate"
 def run_trivy(image):
     print(f"\n[shieldops] Scanning {image} ...\n")
 
-    # Call Trivy binary directly — installed inside this container
     result = subprocess.run([
         "trivy", "image",
         "--format", "json",
@@ -103,8 +102,9 @@ if __name__ == "__main__":
         print("Example: shieldops scan nginx:latest")
         sys.exit(1)
 
-    # Handle: shieldops scan <image>  →  argv = ['scanner.py', 'scan', 'image']
-    # Handle: shieldops <image>       →  argv = ['scanner.py', 'image']
+    # Handle both:
+    # shieldops scan nginx:latest  → argv[1]="scan" argv[2]="nginx:latest"
+    # shieldops nginx:latest       → argv[1]="nginx:latest"
     if sys.argv[1] == "scan" and len(sys.argv) >= 3:
         image = sys.argv[2]
     else:

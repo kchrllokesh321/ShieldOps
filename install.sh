@@ -18,7 +18,6 @@ OLLAMA_CONTAINER="shieldops-ollama"
 OLLAMA_VOLUME="shieldops-models"
 SCORER_MODEL="qwen2.5:0.5b"
 EXPLAINER_MODEL="qwen3.5:0.8b"
-TRIVY_IMAGE="aquasec/trivy:latest"
 SCANNER_IMAGE="shieldops/shieldops:latest"
 
 print_banner() {
@@ -64,7 +63,6 @@ uninstall() {
   echo -e "${YELLOW}${BOLD}  Uninstalling ShieldOps...${NC}"
   echo ""
 
-  # Stop and remove Ollama container
   step "Removing Ollama container..."
   if docker ps -a --format '{{.Names}}' | grep -q "^${OLLAMA_CONTAINER}$"; then
     docker rm -f $OLLAMA_CONTAINER
@@ -73,7 +71,6 @@ uninstall() {
     warn "Ollama container not found — skipping"
   fi
 
-  # Remove model volume
   step "Removing AI model volume (~1.5GB)..."
   if docker volume ls --format '{{.Name}}' | grep -q "^${OLLAMA_VOLUME}$"; then
     docker volume rm $OLLAMA_VOLUME
@@ -82,25 +79,14 @@ uninstall() {
     warn "Model volume not found — skipping"
   fi
 
-  # Remove scanner image
   step "Removing ShieldOps scanner image..."
   if docker images --format '{{.Repository}}:{{.Tag}}' | grep -q "shieldops/shieldops:latest"; then
-    docker rmi $SCANNER_IMAGE
+    docker rmi $SCANNER_IMAGE 2>/dev/null || true
     success "Scanner image removed"
   else
     warn "Scanner image not found — skipping"
   fi
 
-  # Remove Trivy image
-  step "Removing Trivy image..."
-  if docker images --format '{{.Repository}}:{{.Tag}}' | grep -q "aquasec/trivy"; then
-    docker rmi $TRIVY_IMAGE 2>/dev/null || true
-    success "Trivy image removed"
-  else
-    warn "Trivy image not found — skipping"
-  fi
-
-  # Remove shieldops command
   step "Removing shieldops command..."
   detect_os
   if [ -f "$CMD_PATH" ]; then
@@ -119,7 +105,7 @@ uninstall() {
   echo -e "${GREEN}${BOLD}  ShieldOps fully uninstalled!${NC}"
   echo -e "${GREEN}${BOLD}══════════════════════════════════════════════════════${NC}"
   echo ""
-  echo -e "  Machine is clean. To reinstall:"
+  echo -e "  To reinstall anytime:"
   echo -e "  ${CYAN}curl -fsSL https://raw.githubusercontent.com/kchrllokesh321/ShieldOps/main/install.sh | bash${NC}"
   echo ""
   exit 0
@@ -217,7 +203,7 @@ pull_models() {
   fi
 }
 
-# ── Build scanner ──
+# ── Build ShieldOps scanner ──
 build_scanner() {
   step "Setting up ShieldOps scanner..."
 
@@ -241,15 +227,10 @@ create_command() {
     mkdir -p "$HOME/bin"
     cat > "$HOME/bin/shieldops" << 'WINCMD'
 #!/bin/bash
-
-# ── ShieldOps command ──
-ACTION="${1:-help}"
-
-if [ "$ACTION" = "uninstall" ]; then
+if [ "${1}" = "uninstall" ]; then
   curl -fsSL https://raw.githubusercontent.com/kchrllokesh321/ShieldOps/main/install.sh | bash -s -- --uninstall
   exit 0
 fi
-
 docker run --rm \
   -v //var/run/docker.sock:/var/run/docker.sock \
   --network host \
@@ -258,20 +239,15 @@ WINCMD
     chmod +x "$HOME/bin/shieldops"
     export PATH="$HOME/bin:$PATH"
     success "Command installed → shieldops scan <image>"
-    warn "To make permanent: echo 'export PATH=\$HOME/bin:\$PATH' >> ~/.bashrc"
+    warn "To make permanent: echo 'export PATH=\$HOME/bin:\$PATH' >> ~/.bashrc && source ~/.bashrc"
 
   else
     cat > /tmp/shieldops-cmd << 'LINCMD'
 #!/bin/bash
-
-# ── ShieldOps command ──
-ACTION="${1:-help}"
-
-if [ "$ACTION" = "uninstall" ]; then
+if [ "${1}" = "uninstall" ]; then
   curl -fsSL https://raw.githubusercontent.com/kchrllokesh321/ShieldOps/main/install.sh | bash -s -- --uninstall
   exit 0
 fi
-
 docker run --rm \
   -v /var/run/docker.sock:/var/run/docker.sock \
   --network host \
@@ -291,8 +267,8 @@ print_done() {
   echo -e "${GREEN}${BOLD}══════════════════════════════════════════════════════${NC}"
   echo ""
   echo -e "  ${BOLD}Models installed:${NC}"
-  echo -e "  ${CYAN}qwen2.5:0.5b${NC}  — scorer  (398MB)"
-  echo -e "  ${CYAN}qwen3.5:0.8b${NC}  — explainer (1GB)"
+  echo -e "  ${CYAN}qwen2.5:0.5b${NC}   scorer   (398MB)"
+  echo -e "  ${CYAN}qwen3.5:0.8b${NC}   explainer (1GB)"
   echo ""
   echo -e "  ${BOLD}Scan an image:${NC}"
   echo -e "  ${CYAN}shieldops scan alpine/ollama${NC}"
@@ -303,7 +279,7 @@ print_done() {
   echo -e "  ${CYAN}shieldops uninstall${NC}"
   echo ""
   if [[ "$OS_TYPE" == "windows" ]]; then
-    echo -e "  ${BOLD}Windows fallback (if shieldops not found):${NC}"
+    echo -e "  ${BOLD}Windows fallback if shieldops not found:${NC}"
     echo -e "  ${CYAN}docker run --rm -v //var/run/docker.sock:/var/run/docker.sock --network host shieldops/shieldops:latest scan alpine/ollama${NC}"
     echo ""
   fi
