@@ -3,31 +3,31 @@ import json
 import sys
 import requests
 
-SCORER_MODEL   = "qwen2.5:0.5b"   # 398MB — fast scoring
-EXPLAINER_MODEL = "qwen3.5:0.8b"  # 1GB   — smart explanations
-OLLAMA_URL     = "http://ollama:11434/api/generate"
+SCORER_MODEL    = "qwen2.5:0.5b"
+EXPLAINER_MODEL = "qwen3.5:0.8b"
+OLLAMA_URL      = "http://ollama:11434/api/generate"
 
 def run_trivy(image):
     print(f"\n[shieldops] Scanning {image} ...\n")
-    # Trivy runs as a Docker container — nothing installed locally
+
+    # Call Trivy binary directly — installed inside this container
     result = subprocess.run([
-        "docker", "run", "--rm",
-        "-v", "/var/run/docker.sock:/var/run/docker.sock",
-        "aquasec/trivy:latest",
-        "image",
+        "trivy", "image",
         "--format", "json",
         "--quiet",
+        "--timeout", "5m",
         image
     ], capture_output=True, text=True)
 
-    if result.returncode != 0 and not result.stdout:
-        print(f"[!] Trivy error: {result.stderr[:200]}")
+    if not result.stdout.strip():
+        print(f"[!] Trivy error: {result.stderr[:300]}")
         sys.exit(1)
 
     try:
         return json.loads(result.stdout)
     except json.JSONDecodeError:
         print("[!] Could not parse Trivy output")
+        print(result.stdout[:200])
         sys.exit(1)
 
 def parse_cves(trivy_data):
@@ -44,7 +44,6 @@ def parse_cves(trivy_data):
     return cves
 
 def score(cves):
-    # Uses qwen2.5:0.5b — tiny and fast
     weights = {"CRITICAL": 10, "HIGH": 5, "MEDIUM": 2, "LOW": 1}
     penalty = sum(weights.get(c["severity"], 0) for c in cves)
     return max(0, 100 - penalty)
@@ -61,7 +60,6 @@ def ask_ollama(prompt, model):
         return f"AI unavailable: {e}"
 
 def explain_cve(cve):
-    # Uses qwen3.5:0.8b — smarter explanations
     prompt = (
         f"CVE: {cve['id']} in package {cve['pkg']}.\n"
         f"Description: {cve['desc']}\n\n"
@@ -82,7 +80,7 @@ def print_report(image, cves, security_score):
     print(f"  ShieldOps Security Report")
     print(f"  Image  : {image}")
     print(f"  Score  : {security_score}/100  [{status}]")
-    print(f"  Models : scorer={SCORER_MODEL} | explainer={EXPLAINER_MODEL}")
+    print(f"  Scorer : {SCORER_MODEL} | Explainer: {EXPLAINER_MODEL}")
     print("=" * 60)
     print(f"  CRITICAL : {len(criticals)}")
     print(f"  HIGH     : {len(highs)}")
@@ -100,7 +98,18 @@ def print_report(image, cves, security_score):
         print("\n  No vulnerabilities found — image is clean!\n")
 
 if __name__ == "__main__":
-    image     = sys.argv[1] if len(sys.argv) > 1 else "alpine/ollama"
+    if len(sys.argv) < 2:
+        print("Usage: shieldops scan <image>")
+        print("Example: shieldops scan nginx:latest")
+        sys.exit(1)
+
+    # Handle: shieldops scan <image>  →  argv = ['scanner.py', 'scan', 'image']
+    # Handle: shieldops <image>       →  argv = ['scanner.py', 'image']
+    if sys.argv[1] == "scan" and len(sys.argv) >= 3:
+        image = sys.argv[2]
+    else:
+        image = sys.argv[1]
+
     data      = run_trivy(image)
     cves      = parse_cves(data)
     sec_score = score(cves)
