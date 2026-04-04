@@ -7,13 +7,11 @@ import requests
 SCORER_MODEL    = "qwen2.5:0.5b"
 EXPLAINER_MODEL = "qwen3.5:0.8b"
 
-# Works both standalone (localhost) and inside docker-compose (ollama hostname)
 OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "localhost")
 OLLAMA_URL  = f"http://{OLLAMA_HOST}:11434/api/generate"
 
 def run_trivy(image):
     print(f"\n[shieldops] Scanning {image} ...\n")
-
     result = subprocess.run([
         "trivy", "image",
         "--format", "json",
@@ -30,7 +28,6 @@ def run_trivy(image):
         return json.loads(result.stdout)
     except json.JSONDecodeError:
         print("[!] Could not parse Trivy output")
-        print(result.stdout[:200])
         sys.exit(1)
 
 def parse_cves(trivy_data):
@@ -51,14 +48,29 @@ def score(cves):
     penalty = sum(weights.get(c["severity"], 0) for c in cves)
     return max(0, 100 - penalty)
 
+def warmup_ollama():
+    # Send a tiny request first to wake up the model
+    # First call after idle can take 30-60s to load model into memory
+    print("[shieldops] Warming up AI model...")
+    try:
+        requests.post(OLLAMA_URL, json={
+            "model": EXPLAINER_MODEL,
+            "prompt": "hi",
+            "stream": False
+        }, timeout=120)
+    except Exception:
+        pass  # Warmup failure is fine, real call will retry
+
 def ask_ollama(prompt, model):
     try:
         resp = requests.post(OLLAMA_URL, json={
             "model": model,
             "prompt": prompt,
             "stream": False
-        }, timeout=60)
+        }, timeout=180)  # 3 minutes — enough for cold model load
         return resp.json().get("response", "").strip()
+    except requests.exceptions.Timeout:
+        return "AI timed out — Ollama may be loading model. Try again in 30 seconds."
     except Exception as e:
         return f"AI unavailable: {e}"
 
@@ -114,4 +126,10 @@ if __name__ == "__main__":
     data      = run_trivy(image)
     cves      = parse_cves(data)
     sec_score = score(cves)
+
+    # Warm up model before explaining CVEs
+    criticals = [c for c in cves if c["severity"] == "CRITICAL"]
+    if criticals:
+        warmup_ollama()
+
     print_report(image, cves, sec_score)
