@@ -206,6 +206,7 @@ if [ "\${1}" = "uninstall" ]; then
 fi
 docker run --rm \\
   -v //var/run/docker.sock:/var/run/docker.sock \\
+  -v /c/Users/\$USERNAME/.docker:/root/.docker:ro \\
   -e OLLAMA_HOST=host.docker.internal \\
   --network host \\
   shieldops/shieldops:latest "\$@"
@@ -224,6 +225,7 @@ if [ "\${1}" = "uninstall" ]; then
 fi
 docker run --rm \\
   -v /var/run/docker.sock:/var/run/docker.sock \\
+  -v \$HOME/.docker:/root/.docker:ro \\
   -e OLLAMA_HOST=${OLLAMA_HOST} \\
   --network host \\
   shieldops/shieldops:latest "\$@"
