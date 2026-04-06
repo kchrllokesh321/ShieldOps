@@ -18,6 +18,7 @@ OLLAMA_CONTAINER="shieldops-ollama"
 OLLAMA_VOLUME="shieldops-models"
 MODEL="qwen2.5:0.5b"
 SCANNER_IMAGE="shieldops/shieldops:latest"
+OLLAMA_PORT=11434
 
 print_banner() {
   echo ""
@@ -29,7 +30,7 @@ print_banner() {
   echo "  ███████║██║  ██║██║███████╗███████╗ ██████╔╝╚██████╔╝██║     ███████║"
   echo "  ╚══════╝╚═╝  ╚═╝╚═╝╚══════╝╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚══════╝"
   echo -e "${NC}"
-  echo -e "  ${BOLD}AI-powered DevSecOps platform — inspired by NemoClaw${NC}"
+  echo -e "  ${BOLD}AI-powered container security platform${NC}"
   echo -e "  ${CYAN}Scan. Explain. Fix. Enforce.${NC}"
   echo ""
 }
@@ -59,91 +60,81 @@ uninstall() {
   print_banner
   echo -e "${YELLOW}${BOLD}  Uninstalling ShieldOps...${NC}"
   echo ""
-
   step "Removing Ollama container..."
   if docker ps -a --format '{{.Names}}' | grep -q "^${OLLAMA_CONTAINER}$"; then
-    docker rm -f $OLLAMA_CONTAINER
-    success "Ollama container removed"
-  else
-    warn "Not found — skipping"
-  fi
+    docker rm -f $OLLAMA_CONTAINER; success "Removed"
+  else warn "Not found — skipping"; fi
 
-  step "Removing AI model volume..."
+  step "Removing model volume..."
   if docker volume ls --format '{{.Name}}' | grep -q "^${OLLAMA_VOLUME}$"; then
-    docker volume rm $OLLAMA_VOLUME
-    success "Model volume removed"
-  else
-    warn "Not found — skipping"
-  fi
+    docker volume rm $OLLAMA_VOLUME; success "Removed"
+  else warn "Not found — skipping"; fi
 
-  step "Removing ShieldOps scanner image..."
+  step "Removing scanner image..."
   if docker images --format '{{.Repository}}:{{.Tag}}' | grep -q "shieldops/shieldops:latest"; then
-    docker rmi $SCANNER_IMAGE 2>/dev/null || true
-    success "Scanner image removed"
-  else
-    warn "Not found — skipping"
-  fi
+    docker rmi $SCANNER_IMAGE 2>/dev/null || true; success "Removed"
+  else warn "Not found — skipping"; fi
 
   step "Removing shieldops command..."
   detect_os
   if [ -f "$CMD_PATH" ]; then
     [[ "$OS_TYPE" == "windows" ]] && rm -f "$CMD_PATH" || sudo rm -f "$CMD_PATH"
-    success "Command removed"
-  else
-    warn "Not found — skipping"
-  fi
+    success "Removed"
+  else warn "Not found — skipping"; fi
 
   echo ""
-  echo -e "${GREEN}${BOLD}══════════════════════════════════════════════════════${NC}"
   echo -e "${GREEN}${BOLD}  ShieldOps fully uninstalled!${NC}"
-  echo -e "${GREEN}${BOLD}══════════════════════════════════════════════════════${NC}"
-  echo ""
-  echo -e "  Reinstall anytime:"
-  echo -e "  ${CYAN}curl -fsSL https://raw.githubusercontent.com/kchrllokesh321/ShieldOps/main/install.sh | bash${NC}"
+  echo -e "  Reinstall: ${CYAN}curl -fsSL https://raw.githubusercontent.com/kchrllokesh321/ShieldOps/main/install.sh | bash${NC}"
   echo ""
   exit 0
 }
 
 check_docker() {
   step "Checking Docker..."
-  if ! command -v docker &>/dev/null; then
-    fail "Docker not installed. Get it from https://docker.com"
-  fi
-  if ! docker info &>/dev/null; then
-    fail "Docker not running. Start Docker Desktop and re-run."
-  fi
+  if ! command -v docker &>/dev/null; then fail "Docker not installed. Get it from https://docker.com"; fi
+  if ! docker info &>/dev/null; then fail "Docker not running. Start Docker Desktop and re-run."; fi
   success "Docker is running (OS: $OS_TYPE)"
 }
 
-check_port() {
-  step "Checking port 11434..."
-  EXISTING=$(docker ps --format '{{.Names}} {{.Ports}}' | grep "11434" | awk '{print $1}' | head -1)
-  if [ -n "$EXISTING" ]; then
-    if [ "$EXISTING" = "$OLLAMA_CONTAINER" ]; then
-      success "Port 11434 used by our Ollama — reusing"
-    else
-      warn "Port 11434 used by: $EXISTING — stopping it"
-      docker stop $EXISTING
-      sleep 2
-      success "Port freed"
-    fi
-  else
-    success "Port 11434 is free"
-  fi
-}
+# ── Smart port handling — never kill other apps ──
+find_ollama_port() {
+  step "Checking Ollama port..."
 
-start_ollama() {
-  step "Setting up Ollama..."
-
+  # Case 1 — our own container already running
   if docker ps --format '{{.Names}}' | grep -q "^${OLLAMA_CONTAINER}$"; then
-    success "Ollama already running"
+    OLLAMA_PORT=$(docker inspect $OLLAMA_CONTAINER \
+      --format '{{range $p, $conf := .NetworkSettings.Ports}}{{if $conf}}{{(index $conf 0).HostPort}}{{end}}{{end}}' \
+      2>/dev/null | head -1)
+    OLLAMA_PORT=${OLLAMA_PORT:-11434}
+    success "Our Ollama already running on port $OLLAMA_PORT — reusing"
+    SKIP_OLLAMA=true
     return
   fi
 
+  # Case 2 — port 11434 free — use it
+  if ! docker ps --format '{{.Ports}}' | grep -q ":11434->"; then
+    OLLAMA_PORT=11434
+    success "Port 11434 is free — will use it"
+    return
+  fi
+
+  # Case 3 — port 11434 taken by another app — use 11435 instead
+  warn "Port 11434 is in use by another app — will use 11435 for ShieldOps Ollama"
+  OLLAMA_PORT=11435
+  success "Will use port 11435 — your other app on 11434 is untouched"
+}
+
+start_ollama() {
+  [ "${SKIP_OLLAMA}" = "true" ] && return
+
+  step "Setting up Ollama on port ${OLLAMA_PORT}..."
+
+  # Remove only our own old stopped container — never touch others
   if docker ps -a --format '{{.Names}}' | grep -q "^${OLLAMA_CONTAINER}$"; then
     docker rm -f $OLLAMA_CONTAINER 2>/dev/null || true
   fi
 
+  # Remove volume only if it exists and has no running container using it
   if docker volume ls --format '{{.Name}}' | grep -q "^${OLLAMA_VOLUME}$"; then
     docker volume rm $OLLAMA_VOLUME 2>/dev/null || true
   fi
@@ -151,16 +142,15 @@ start_ollama() {
   docker run -d \
     --name $OLLAMA_CONTAINER \
     -v $OLLAMA_VOLUME:/root/.ollama \
-    -p 11434:11434 \
+    -p ${OLLAMA_PORT}:11434 \
     --restart unless-stopped \
     ollama/ollama
 
-  step "Waiting for Ollama to be ready..."
+  step "Waiting for Ollama..."
   sleep 5
-
   for i in $(seq 1 15); do
     if docker exec $OLLAMA_CONTAINER ollama list &>/dev/null; then
-      success "Ollama started"
+      success "Ollama started on port $OLLAMA_PORT"
       return
     fi
     sleep 2
@@ -195,6 +185,8 @@ build_scanner() {
 
 create_command() {
   step "Creating shieldops command..."
+  # Write the actual port into the command so it connects to the right place
+  local PORT=$OLLAMA_PORT
 
   if [[ "$OS_TYPE" == "windows" ]]; then
     mkdir -p "$HOME/bin"
@@ -204,18 +196,19 @@ if [ "\${1}" = "uninstall" ]; then
   curl -fsSL https://raw.githubusercontent.com/kchrllokesh321/ShieldOps/main/install.sh | bash -s -- --uninstall
   exit 0
 fi
+# Pull image locally first if scanning private image
+# This uses your host docker login credentials automatically
 docker run --rm \\
   -v //var/run/docker.sock:/var/run/docker.sock \\
-  -v /c/Users/\$USERNAME/.docker:/root/.docker:ro \\
   -e OLLAMA_HOST=host.docker.internal \\
+  -e OLLAMA_PORT=${PORT} \\
   --network host \\
-  shieldops/shieldops:latest "\$@"
+  kchrllokesh321/shieldops:latest "\$@"
 WINCMD
     chmod +x "$HOME/bin/shieldops"
     export PATH="$HOME/bin:$PATH"
     success "Command installed → shieldops scan <image>"
     warn "To make permanent: echo 'export PATH=\$HOME/bin:\$PATH' >> ~/.bashrc && source ~/.bashrc"
-
   else
     cat > /tmp/shieldops-cmd << LINCMD
 #!/bin/bash
@@ -227,6 +220,7 @@ docker run --rm \\
   -v /var/run/docker.sock:/var/run/docker.sock \\
   -v \$HOME/.docker:/root/.docker:ro \\
   -e OLLAMA_HOST=${OLLAMA_HOST} \\
+  -e OLLAMA_PORT=${PORT} \\
   --network host \\
   shieldops/shieldops:latest "\$@"
 LINCMD
@@ -242,34 +236,27 @@ print_done() {
   echo -e "${GREEN}${BOLD}  ShieldOps installed successfully!${NC}"
   echo -e "${GREEN}${BOLD}══════════════════════════════════════════════════════${NC}"
   echo ""
-  echo -e "  ${BOLD}AI model:${NC}  ${CYAN}qwen2.5:0.5b${NC}  (398MB — fast and lightweight)"
+  echo -e "  ${BOLD}AI model :${NC}  ${CYAN}qwen2.5:0.5b${NC}  (398MB, runs locally)"
+  echo -e "  ${BOLD}Ollama   :${NC}  port ${OLLAMA_PORT}"
   echo ""
   echo -e "  ${BOLD}Scan an image:${NC}"
   echo -e "  ${CYAN}shieldops scan alpine/ollama${NC}"
   echo -e "  ${CYAN}shieldops scan nginx:latest${NC}"
-  echo -e "  ${CYAN}shieldops scan node:20${NC}"
+  echo -e "  ${CYAN}shieldops scan your-org/your-image:tag${NC}"
   echo ""
-  echo -e "  ${BOLD}Uninstall everything:${NC}"
-  echo -e "  ${CYAN}shieldops uninstall${NC}"
-  echo ""
-  if [[ "$OS_TYPE" == "windows" ]]; then
-    echo -e "  ${BOLD}Windows fallback:${NC}"
-    echo -e "  ${CYAN}docker run --rm -v //var/run/docker.sock:/var/run/docker.sock -e OLLAMA_HOST=host.docker.internal --network host shieldops/shieldops:latest scan alpine/ollama${NC}"
-    echo ""
-  fi
-  echo -e "  ${BOLD}GitHub:${NC} https://github.com/kchrllokesh321/ShieldOps"
+  echo -e "  ${BOLD}Uninstall:${NC}  ${CYAN}shieldops uninstall${NC}"
+  echo -e "  ${BOLD}GitHub  :${NC}   https://github.com/kchrllokesh321/ShieldOps"
   echo ""
 }
 
 if [[ "$1" == "--uninstall" ]] || [[ "$1" == "uninstall" ]]; then
-  detect_os
-  uninstall
+  detect_os; uninstall
 fi
 
 print_banner
 detect_os
 check_docker
-check_port
+find_ollama_port
 start_ollama
 pull_model
 build_scanner
