@@ -79,22 +79,38 @@ def fetch_nvd(cve_id):
 def run_scan(image):
     print(f"[shieldops] Scanning {image}...", flush=True)
 
-    result = subprocess.run([
+    # Build trivy command
+    # Trivy reads Docker credentials from the mounted config OR env vars
+    cmd = [
         "trivy", "image",
         "--format", "json",
         "--quiet",
         "--timeout", "5m",
-        image
-    ], capture_output=True, text=True)
+    ]
+
+    # Pass registry credentials via env if provided
+    trivy_env = os.environ.copy()
+    username = os.environ.get("REGISTRY_USERNAME", "")
+    password = os.environ.get("REGISTRY_PASSWORD", "")
+    if username and password:
+        trivy_env["TRIVY_USERNAME"] = username
+        trivy_env["TRIVY_PASSWORD"] = password
+
+    cmd.append(image)
+    result = subprocess.run(cmd, capture_output=True, text=True, env=trivy_env)
 
     if not result.stdout.strip():
         err = result.stderr
         if "UNAUTHORIZED" in err or "unable to find" in err or "not found" in err.lower():
             print(f"")
-            print(f"[!] Private image — pull it to your machine first:")
+            print(f"[!] Private image — authentication required.")
+            print(f"    Run shieldops with credentials:")
             print(f"")
-            print(f"    docker login")
-            print(f"    docker pull {image}")
+            print(f"    REGISTRY_USERNAME=youruser REGISTRY_PASSWORD=yourpass \")
+            print(f"    shieldops scan {image}")
+            print(f"")
+            print(f"    Or pull manually first:")
+            print(f"    docker login && docker pull {image}")
             print(f"    shieldops scan {image}")
             print(f"")
         else:

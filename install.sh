@@ -218,9 +218,10 @@ if [ "\${1}" = "uninstall" ]; then
 fi
 docker run --rm \\
   -v /var/run/docker.sock:/var/run/docker.sock \\
-  -v \$HOME/.docker:/root/.docker:ro \\
   -e OLLAMA_HOST=${OLLAMA_HOST} \\
   -e OLLAMA_PORT=${PORT} \\
+  -e REGISTRY_USERNAME="\${REGISTRY_USERNAME}" \\
+  -e REGISTRY_PASSWORD="\${REGISTRY_PASSWORD}" \\
   --network host \\
   shieldops/shieldops:latest "\$@"
 LINCMD
