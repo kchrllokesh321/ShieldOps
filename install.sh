@@ -203,7 +203,7 @@ docker run --rm \\
   -e OLLAMA_HOST=host.docker.internal \\
   -e OLLAMA_PORT=${PORT} \\
   --network host \\
-  kchrllokesh321/shieldops:latest "\$@"
+  shieldops/shieldops:latest "\$@"
 WINCMD
     chmod +x "$HOME/bin/shieldops"
     export PATH="$HOME/bin:$PATH"
