@@ -76,28 +76,9 @@ def fetch_nvd(cve_id):
         nvd_cache[cve_id] = None
         return None
 
-def pull_image(image):
-    # Pull image using host Docker daemon (uses host credentials automatically)
-    # This is more reliable than mounting docker config files
-    print(f"[shieldops] Pulling {image}...", flush=True)
-    result = subprocess.run(
-        ["docker", "pull", image],
-        capture_output=True, text=True
-    )
-    if result.returncode != 0:
-        err = result.stderr[:300]
-        if "unauthorized" in err.lower() or "not found" in err.lower():
-            print(f"[!] Cannot pull image — not found or login required.")
-            print(f"    Run: docker login")
-            print(f"    Then retry: shieldops scan {image}")
-        else:
-            print(f"[!] Pull error: {err}")
-        sys.exit(1)
-
 def run_scan(image):
     print(f"[shieldops] Scanning {image}...", flush=True)
 
-    # Try scan directly first
     result = subprocess.run([
         "trivy", "image",
         "--format", "json",
@@ -106,23 +87,18 @@ def run_scan(image):
         image
     ], capture_output=True, text=True)
 
-    # If scan fails due to auth — pull via host docker then retry
     if not result.stdout.strip():
         err = result.stderr
         if "UNAUTHORIZED" in err or "unable to find" in err or "not found" in err.lower():
-            print(f"[shieldops] Private image detected — pulling via Docker...", flush=True)
-            pull_image(image)
-            # Retry scan after pull
-            result = subprocess.run([
-                "trivy", "image",
-                "--format", "json",
-                "--quiet",
-                "--timeout", "5m",
-                image
-            ], capture_output=True, text=True)
-
-    if not result.stdout.strip():
-        print(f"[!] Scan error: {result.stderr[:300]}")
+            print(f"")
+            print(f"[!] Private image — pull it to your machine first:")
+            print(f"")
+            print(f"    docker login")
+            print(f"    docker pull {image}")
+            print(f"    shieldops scan {image}")
+            print(f"")
+        else:
+            print(f"[!] Scan error: {err[:300]}")
         sys.exit(1)
 
     try:
