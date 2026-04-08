@@ -5,6 +5,8 @@ import os
 import re
 import time
 import requests
+import threading
+import itertools
 
 MODEL = "qwen2.5:0.5b"
 
@@ -14,6 +16,41 @@ NVD_URL     = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 
 nvd_cache = {}
 
+# ─────────────────────────────────────────────
+#  UI SPINNER UTILITY
+# ─────────────────────────────────────────────
+class Spinner:
+    def __init__(self, message="Processing..."):
+        self.spinner = itertools.cycle(['|', '/', '-', '\\'])
+        self.delay = 0.1
+        self.busy = False
+        self.thread = None
+        self.message = message
+
+    def spinner_task(self):
+        while self.busy:
+            # Print the message and the spinning character, overwriting the line
+            sys.stdout.write(f"\r{self.message} {next(self.spinner)}")
+            sys.stdout.flush()
+            time.sleep(self.delay)
+        # Clear the line completely when done
+        sys.stdout.write('\r\033[K')
+        sys.stdout.flush()
+
+    def start(self):
+        self.busy = True
+        self.thread = threading.Thread(target=self.spinner_task)
+        self.thread.daemon = True # Dies automatically if user presses Ctrl+C
+        self.thread.start()
+
+    def stop(self):
+        self.busy = False
+        if self.thread:
+            self.thread.join()
+
+# ─────────────────────────────────────────────
+#  CORE LOGIC
+# ─────────────────────────────────────────────
 def clean(text):
     text = re.sub(r'<\|[^>]+\|>', '', text)
     text = re.sub(r'^\s*\d+\.\s*', '', text, flags=re.MULTILINE)
@@ -62,10 +99,17 @@ def fetch_nvd(cve_id):
         return None
 
 def run_trivy(image):
-    print(f"[shieldops] Scanning {image}...", flush=True)
+    # Terminal UX: Show Trivy status
+    spinner = Spinner(f"[shieldops] Scanning {image} with Trivy engine...")
+    spinner.start()
+    
     result = subprocess.run([
         "trivy", "image", "--format", "json", "--quiet", "--timeout", "5m", image
     ], capture_output=True, text=True)
+    
+    spinner.stop()
+    print(f"[shieldops] Scan complete for {image}")
+
     if not result.stdout.strip():
         err = result.stderr[:300]
         if "UNAUTHORIZED" in err or "unable to find" in err:
@@ -149,7 +193,6 @@ def explain_cve(cve):
 # ─────────────────────────────────────────────
 #  TABLE HELPERS
 # ─────────────────────────────────────────────
-
 def tbl_divider(cols):
     return "+-" + "-+-".join("-" * w for w in cols) + "-+"
 
@@ -188,7 +231,6 @@ def print_multiline_row(values, cols, indent="  "):
 # ─────────────────────────────────────────────
 #  REPORT SECTIONS
 # ─────────────────────────────────────────────
-
 def print_section(label, cves, count):
     total = len(cves)
     show  = min(count, total)
@@ -201,7 +243,15 @@ def print_section(label, cves, count):
     print("  " + tbl_divider(cols))
 
     for cve in cves[:show]:
+        # Terminal UX: Show AI analysis status dynamically
+        spinner = Spinner(f"  Analyzing {cve['id']} with {MODEL}...")
+        spinner.start()
+        
         explanation = explain_cve(cve)
+        
+        # Stop spinner to clear the line before printing the actual table row
+        spinner.stop()
+        
         priority    = cve["severity"].capitalize()
         values      = [cve["id"], cve["pkg"], cve["fixed"], explanation, priority]
         print(print_multiline_row(values, cols))
@@ -294,7 +344,6 @@ def print_report(image, cves, sec_score):
     print()
 
 if __name__ == "__main__":
-    # Added safe handling for when a user forgets to type the image name
     if len(sys.argv) < 2 or (len(sys.argv) == 2 and sys.argv[1] == "scan"):
         print("Usage: shieldops scan <image>")
         sys.exit(1)
@@ -307,5 +356,5 @@ if __name__ == "__main__":
         sec_score = score(cves)
         print_report(image, cves, sec_score)
     except KeyboardInterrupt:
-        print("\n[shieldops] Cancelled.")
+        print("\n[shieldops] Cancelled by user.")
         sys.exit(0)
