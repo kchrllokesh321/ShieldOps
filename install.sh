@@ -96,11 +96,9 @@ check_docker() {
   success "Docker is running (OS: $OS_TYPE)"
 }
 
-# ── Smart port handling — never kill other apps ──
 find_ollama_port() {
   step "Checking Ollama port..."
 
-  # Case 1 — our own container already running
   if docker ps --format '{{.Names}}' | grep -q "^${OLLAMA_CONTAINER}$"; then
     OLLAMA_PORT=$(docker inspect $OLLAMA_CONTAINER \
       --format '{{range $p, $conf := .NetworkSettings.Ports}}{{if $conf}}{{(index $conf 0).HostPort}}{{end}}{{end}}' \
@@ -111,14 +109,12 @@ find_ollama_port() {
     return
   fi
 
-  # Case 2 — port 11434 free — use it
   if ! docker ps --format '{{.Ports}}' | grep -q ":11434->"; then
     OLLAMA_PORT=11434
     success "Port 11434 is free — will use it"
     return
   fi
 
-  # Case 3 — port 11434 taken by another app — use 11435 instead
   warn "Port 11434 is in use by another app — will use 11435 for ShieldOps Ollama"
   OLLAMA_PORT=11435
   success "Will use port 11435 — your other app on 11434 is untouched"
@@ -129,12 +125,10 @@ start_ollama() {
 
   step "Setting up Ollama on port ${OLLAMA_PORT}..."
 
-  # Remove only our own old stopped container — never touch others
   if docker ps -a --format '{{.Names}}' | grep -q "^${OLLAMA_CONTAINER}$"; then
     docker rm -f $OLLAMA_CONTAINER 2>/dev/null || true
   fi
 
-  # Remove volume only if it exists and has no running container using it
   if docker volume ls --format '{{.Name}}' | grep -q "^${OLLAMA_VOLUME}$"; then
     docker volume rm $OLLAMA_VOLUME 2>/dev/null || true
   fi
@@ -185,7 +179,6 @@ build_scanner() {
 
 create_command() {
   step "Creating shieldops command..."
-  # Write the actual port into the command so it connects to the right place
   local PORT=$OLLAMA_PORT
 
   if [[ "$OS_TYPE" == "windows" ]]; then
@@ -205,7 +198,6 @@ else
 fi
 
 if [ -n "\$IMAGE" ]; then
-    # Check if the image exists locally
     if ! docker image inspect "\$IMAGE" > /dev/null 2>&1; then
         echo -e "\033[1;33m[!] Image '\$IMAGE' not found locally.\033[0m"
         read -p "Would you like to pull it using your active Docker login? (y/n) " -n 1 -r
@@ -291,7 +283,9 @@ print_done() {
   echo -e "  ${CYAN}shieldops scan your-org/your-image:tag${NC}"
   echo ""
   echo -e "  ${BOLD}Uninstall:${NC}  ${CYAN}shieldops uninstall${NC}"
-  echo -e "  ${BOLD}GitHub  :${NC}   https://github.com/kchrllokesh321/ShieldOps"
+  echo -e "  ${BOLD}GitHub   :${NC}  https://github.com/kchrllokesh321/ShieldOps"
+  echo ""
+  echo -e "  ${YELLOW}♥ Engine powered by the open-source Trivy scanner by Aqua Security.${NC}"
   echo ""
 }
 

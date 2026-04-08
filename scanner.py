@@ -29,18 +29,16 @@ class Spinner:
 
     def spinner_task(self):
         while self.busy:
-            # Print the message and the spinning character, overwriting the line
             sys.stdout.write(f"\r{self.message} {next(self.spinner)}")
             sys.stdout.flush()
             time.sleep(self.delay)
-        # Clear the line completely when done
         sys.stdout.write('\r\033[K')
         sys.stdout.flush()
 
     def start(self):
         self.busy = True
         self.thread = threading.Thread(target=self.spinner_task)
-        self.thread.daemon = True # Dies automatically if user presses Ctrl+C
+        self.thread.daemon = True
         self.thread.start()
 
     def stop(self):
@@ -99,8 +97,7 @@ def fetch_nvd(cve_id):
         return None
 
 def run_trivy(image):
-    # Terminal UX: Show Trivy status
-    spinner = Spinner(f"[shieldops] Scanning {image} with Trivy engine...")
+    spinner = Spinner(f"[shieldops] Scanning {image} with ShieldOps Engine...")
     spinner.start()
     
     result = subprocess.run([
@@ -117,12 +114,12 @@ def run_trivy(image):
             print(f"    Run: docker login")
             print(f"    Then retry: shieldops scan {image}")
         else:
-            print(f"[!] Trivy error: {err}")
+            print(f"[!] Engine error: {err}")
         sys.exit(1)
     try:
         return json.loads(result.stdout)
     except json.JSONDecodeError:
-        print("[!] Could not parse Trivy output")
+        print("[!] Could not parse scan output")
         sys.exit(1)
 
 def parse_cves(trivy_data):
@@ -243,13 +240,11 @@ def print_section(label, cves, count):
     print("  " + tbl_divider(cols))
 
     for cve in cves[:show]:
-        # Terminal UX: Show AI analysis status dynamically
         spinner = Spinner(f"  Analyzing {cve['id']} with {MODEL}...")
         spinner.start()
         
         explanation = explain_cve(cve)
         
-        # Stop spinner to clear the line before printing the actual table row
         spinner.stop()
         
         priority    = cve["severity"].capitalize()
@@ -293,7 +288,7 @@ def print_report(image, cves, sec_score):
     print(f"  ShieldOps — Security Report")
     print(f"  Image  : {image}")
     print(f"  Score  : {sec_score}/100  [{status}]")
-    print(f"  Model  : {MODEL}  |  Data: NVD + Trivy")
+    print(f"  Model  : {MODEL}  |  Engine: ShieldOps Core + NVD")
     print("=" * 70)
 
     sum_cols = [10, 6]
@@ -340,6 +335,8 @@ def print_report(image, cves, sec_score):
         print(f"  Action : Fix {len(highs)} High CVEs.")
     else:
         print(f"  Action : Review Medium CVEs.")
+        
+    print(f"  Note   : 'not fixed' means the base OS has not released a patch yet.")
     print("=" * 70)
     print()
 
