@@ -106,7 +106,7 @@ def run_scan(image):
             print(f"[!] Private image — authentication required.")
             print(f"    Run shieldops with credentials:")
             print(f"")
-            print(f"    REGISTRY_USERNAME=youruser REGISTRY_PASSWORD=yourpass \")
+            print(f"    REGISTRY_USERNAME=youruser REGISTRY_PASSWORD=yourpass")
             print(f"    shieldops scan {image}")
             print(f"")
             print(f"    Or pull manually first:")

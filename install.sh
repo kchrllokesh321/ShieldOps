@@ -196,10 +196,9 @@ if [ "\${1}" = "uninstall" ]; then
   curl -fsSL https://raw.githubusercontent.com/kchrllokesh321/ShieldOps/main/install.sh | bash -s -- --uninstall
   exit 0
 fi
-# Pull image locally first if scanning private image
-# This uses your host docker login credentials automatically
 docker run --rm \\
   -v //var/run/docker.sock:/var/run/docker.sock \\
+  -v ~/.docker:/root/.docker:ro \\
   -e OLLAMA_HOST=host.docker.internal \\
   -e OLLAMA_PORT=${PORT} \\
   --network host \\
@@ -218,10 +217,9 @@ if [ "\${1}" = "uninstall" ]; then
 fi
 docker run --rm \\
   -v /var/run/docker.sock:/var/run/docker.sock \\
+  -v ~/.docker:/root/.docker:ro \\
   -e OLLAMA_HOST=${OLLAMA_HOST} \\
   -e OLLAMA_PORT=${PORT} \\
-  -e REGISTRY_USERNAME="\${REGISTRY_USERNAME}" \\
-  -e REGISTRY_PASSWORD="\${REGISTRY_PASSWORD}" \\
   --network host \\
   shieldops/shieldops:latest "\$@"
 LINCMD
