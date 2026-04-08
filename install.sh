@@ -17,7 +17,7 @@ NC='\033[0m'
 OLLAMA_CONTAINER="shieldops-ollama"
 OLLAMA_VOLUME="shieldops-models"
 MODEL="qwen2.5:0.5b"
-SCANNER_IMAGE="shieldops/shieldops:latest"
+SCANNER_IMAGE="lokesh86186/shieldops:latest"
 OLLAMA_PORT=11434
 
 print_banner() {
@@ -71,7 +71,7 @@ uninstall() {
   else warn "Not found — skipping"; fi
 
   step "Removing scanner image..."
-  if docker images --format '{{.Repository}}:{{.Tag}}' | grep -q "shieldops/shieldops:latest"; then
+  if docker images --format '{{.Repository}}:{{.Tag}}' | grep -q "lokesh86186/shieldops:latest"; then
     docker rmi $SCANNER_IMAGE 2>/dev/null || true; success "Removed"
   else warn "Not found — skipping"; fi
 
@@ -165,13 +165,13 @@ pull_model() {
 
 build_scanner() {
   step "Setting up ShieldOps scanner..."
-  if docker images --format '{{.Repository}}:{{.Tag}}' | grep -q "shieldops/shieldops:latest"; then
+  if docker images --format '{{.Repository}}:{{.Tag}}' | grep -q "lokesh86186/shieldops:latest"; then
     success "Scanner already built"
   else
     step "Building from GitHub..."
     rm -rf /tmp/shieldops-build
     git clone https://github.com/kchrllokesh321/ShieldOps.git /tmp/shieldops-build
-    docker build -t shieldops/shieldops:latest /tmp/shieldops-build
+    docker build -t lokesh86186/shieldops:latest /tmp/shieldops-build
     rm -rf /tmp/shieldops-build
     success "Scanner built"
   fi
@@ -218,7 +218,7 @@ docker run --rm \\
   -e OLLAMA_HOST=host.docker.internal \\
   -e OLLAMA_PORT=${PORT} \\
   --network host \\
-  shieldops/shieldops:latest "\$@"
+  lokesh86186/shieldops:latest "\$@"
 WINCMD
     chmod +x "$HOME/bin/shieldops"
     export PATH="$HOME/bin:$PATH"
@@ -260,7 +260,7 @@ docker run --rm \\
   -e OLLAMA_HOST=${OLLAMA_HOST} \\
   -e OLLAMA_PORT=${PORT} \\
   --network host \\
-  shieldops/shieldops:latest "\$@"
+  lokesh86186/shieldops:latest "\$@"
 LINCMD
     sudo mv /tmp/shieldops-cmd $CMD_PATH
     sudo chmod +x $CMD_PATH
