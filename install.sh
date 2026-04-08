@@ -196,6 +196,20 @@ if [ "\${1}" = "uninstall" ]; then
   curl -fsSL https://raw.githubusercontent.com/kchrllokesh321/ShieldOps/main/install.sh | bash -s -- --uninstall
   exit 0
 fi
+
+# Extract the image name from the command
+IMAGE=""
+if [ "\${1}" = "scan" ]; then
+    IMAGE="\${2}"
+else
+    IMAGE="\${1}"
+fi
+
+# Automatically pull the image using native host credentials
+if [ -n "\$IMAGE" ]; then
+    docker pull "\$IMAGE" > /dev/null 2>&1
+fi
+
 docker run --rm \\
   -v //var/run/docker.sock:/var/run/docker.sock \\
   -v ~/.docker:/root/.docker:ro \\
@@ -215,6 +229,18 @@ if [ "\${1}" = "uninstall" ]; then
   curl -fsSL https://raw.githubusercontent.com/kchrllokesh321/ShieldOps/main/install.sh | bash -s -- --uninstall
   exit 0
 fi
+
+IMAGE=""
+if [ "\${1}" = "scan" ]; then
+    IMAGE="\${2}"
+else
+    IMAGE="\${1}"
+fi
+
+if [ -n "\$IMAGE" ]; then
+    docker pull "\$IMAGE" > /dev/null 2>&1
+fi
+
 docker run --rm \\
   -v /var/run/docker.sock:/var/run/docker.sock \\
   -v ~/.docker:/root/.docker:ro \\
