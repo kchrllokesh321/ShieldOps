@@ -10,7 +10,7 @@ services:
 
   scanner:
     build: .
-    image: shieldops/shieldops:latest
+    image: lokesh86186/shieldops:latest  # <-- Pointing to your Docker Hub!
     container_name: shieldops-scanner
     depends_on:
       - ollama
