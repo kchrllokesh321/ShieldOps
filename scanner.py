@@ -23,7 +23,7 @@ def clean(text):
     text = re.sub(r'  +', ' ', text)
     return text.strip()
 
-def wrap(text, width=54, indent="         "):
+def wrap(text, width=54, indent="        "):
     words = text.split()
     lines = []
     line  = ""
@@ -106,6 +106,7 @@ def run_scan(image):
             print(f"[!] Private image — authentication required.")
             print(f"    Run shieldops with credentials:")
             print(f"")
+            # SYNTAX ERROR FIXED ON THE LINE BELOW (removed the backslash)
             print(f"    REGISTRY_USERNAME=youruser REGISTRY_PASSWORD=yourpass")
             print(f"    shieldops scan {image}")
             print(f"")
