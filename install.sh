@@ -197,7 +197,6 @@ if [ "\${1}" = "uninstall" ]; then
   exit 0
 fi
 
-# Extract the image name from the command
 IMAGE=""
 if [ "\${1}" = "scan" ]; then
     IMAGE="\${2}"
@@ -205,9 +204,20 @@ else
     IMAGE="\${1}"
 fi
 
-# Automatically pull the image using native host credentials
 if [ -n "\$IMAGE" ]; then
-    docker pull "\$IMAGE" > /dev/null 2>&1
+    # Check if the image exists locally
+    if ! docker image inspect "\$IMAGE" > /dev/null 2>&1; then
+        echo -e "\033[1;33m[!] Image '\$IMAGE' not found locally.\033[0m"
+        read -p "Would you like to pull it using your active Docker login? (y/n) " -n 1 -r
+        echo
+        if [[ \$REPLY =~ ^[Yy]\$ ]]; then
+            echo "Pulling image..."
+            docker pull "\$IMAGE" || exit 1
+        else
+            echo -e "\033[0;31m[✗] Scan cancelled. Please pull the image manually first.\033[0m"
+            exit 1
+        fi
+    fi
 fi
 
 docker run --rm \\
@@ -238,7 +248,18 @@ else
 fi
 
 if [ -n "\$IMAGE" ]; then
-    docker pull "\$IMAGE" > /dev/null 2>&1
+    if ! docker image inspect "\$IMAGE" > /dev/null 2>&1; then
+        echo -e "\033[1;33m[!] Image '\$IMAGE' not found locally.\033[0m"
+        read -p "Would you like to pull it using your active Docker login? (y/n) " -n 1 -r
+        echo
+        if [[ \$REPLY =~ ^[Yy]\$ ]]; then
+            echo "Pulling image..."
+            docker pull "\$IMAGE" || exit 1
+        else
+            echo -e "\033[0;31m[✗] Scan cancelled. Please pull the image manually first.\033[0m"
+            exit 1
+        fi
+    fi
 fi
 
 docker run --rm \\
