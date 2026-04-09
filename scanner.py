@@ -130,7 +130,7 @@ def parse_cves(trivy_data):
                 "id":       vuln.get("VulnerabilityID", ""),
                 "pkg":      vuln.get("PkgName", ""),
                 "severity": vuln.get("Severity", "UNKNOWN"),
-                "fixed":    vuln.get("FixedVersion", "not fixed"),
+                "fixed":    vuln.get("FixedVersion", "no fix"), # <-- Updated to "no fix"
                 "desc":     vuln.get("Description", "")[:200]
             })
     return cves
@@ -146,7 +146,7 @@ def ask_ollama(prompt):
             "model": MODEL,
             "prompt": prompt,
             "stream": False,
-            "options": {"temperature": 0.1, "num_predict": 70}
+            "options": {"temperature": 0.1, "num_predict": 130} # <-- Increased limit
         }, timeout=45)
         raw = resp.json().get("response", "")
         return clean(raw)
@@ -170,7 +170,7 @@ def explain_cve(cve):
             f"CVE: {cve['id']}\n"
             f"{extra}\n"
             f"Technical details: {nvd['desc']}\n\n"
-            f"Write exactly 2 sentences:\n"
+            f"Write exactly 2 short sentences:\n" # <-- Forced conciseness
             f"1) Specifically what can an attacker do with this vulnerability?\n"
             f"2) Exactly what version or action fixes it?\n"
             f"Be specific to this CVE. No generic answers."
@@ -180,7 +180,7 @@ def explain_cve(cve):
             f"Package: {cve['pkg']}\n"
             f"CVE: {cve['id']}\n"
             f"Info: {cve['desc']}\n\n"
-            f"Write exactly 2 sentences:\n"
+            f"Write exactly 2 short sentences:\n" # <-- Forced conciseness
             f"1) What can an attacker do?\n"
             f"2) What is the fix?\n"
             f"Be specific. No generic answers."
@@ -281,6 +281,9 @@ def print_report(image, cves, sec_score):
     mediums   = [c for c in cves if c["severity"] == "MEDIUM"]
     lows      = [c for c in cves if c["severity"] == "LOW"]
 
+    # <-- ADDED: Dynamic check for "no fix"
+    has_no_fix = any(c["fixed"] == "no fix" for c in cves)
+
     status = "GOOD" if sec_score >= 70 else "NEEDS ATTENTION"
 
     print()
@@ -336,7 +339,10 @@ def print_report(image, cves, sec_score):
     else:
         print(f"  Action : Review Medium CVEs.")
         
-    print(f"  Note   : 'not fixed' means the base OS has not released a patch yet.")
+    # <-- ADDED: Dynamic footer note
+    if has_no_fix:
+        print(f"  Note   : 'no fix' means the base OS has not released a patch yet.")
+        
     print("=" * 70)
     print()
 
