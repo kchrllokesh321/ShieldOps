@@ -1,4 +1,3 @@
-```markdown
 # ShieldOps
 
 **AI-powered DevSecOps platform — built for everyone.**
@@ -49,6 +48,7 @@ The installer will automatically:
 
 **Option A: If you used the `curl` installer**
 You can run ShieldOps globally from any terminal folder:
+
 ```bash
 # Scan any public image
 shieldops scan alpine/ollama
@@ -59,6 +59,7 @@ shieldops scan your-org/your-app:production
 
 **Option B: If you cloned the repo directly (Developer Mode)**
 If you skipped the installer, you must run scans using Docker Compose from inside the project folder:
+
 ```bash
 docker compose run --rm scanner alpine/ollama
 ```
@@ -240,4 +241,3 @@ MIT - free to use, modify, and distribute.
 *Built with Trivy, Ollama, and Qwen 2.5.*
 
 *GitHub: https://github.com/kchrllokesh321/ShieldOps*
-```
