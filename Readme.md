@@ -1,9 +1,3 @@
-You hit the nail on the head. That is exactly right, and adding that distinction to the README is a massive improvement for user experience. 
-
-If someone just clones the repo and skips the `curl` script, they will get very frustrated when their computer says `shieldops: command not found`. Explaining the two different ways to run it based on how they installed it is the mark of great documentation.
-
-Here is the fully updated `README.md` in a single code block. I updated the **Usage** section to clearly show "Option A" (using the global `shieldops` command) and "Option B" (using the local `docker compose` command).
-
 ```markdown
 # ShieldOps
 
