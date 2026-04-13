@@ -17,7 +17,7 @@ NC='\033[0m'
 OLLAMA_CONTAINER="shieldops-ollama"
 OLLAMA_VOLUME="shieldops-models"
 MODEL="qwen2.5:0.5b"
-SCANNER_IMAGE="lokesh86186/shieldops:latest"
+SCANNER_IMAGE="shieldops/shieldops:latest"
 OLLAMA_PORT=11434
 
 print_banner() {
@@ -71,7 +71,7 @@ uninstall() {
   else warn "Not found — skipping"; fi
 
   step "Removing scanner image..."
-  if docker images --format '{{.Repository}}:{{.Tag}}' | grep -q "lokesh86186/shieldops:latest"; then
+  if docker images --format '{{.Repository}}:{{.Tag}}' | grep -q "shieldops/shieldops:latest"; then
     docker rmi $SCANNER_IMAGE 2>/dev/null || true; success "Removed"
   else warn "Not found — skipping"; fi
 
@@ -96,9 +96,11 @@ check_docker() {
   success "Docker is running (OS: $OS_TYPE)"
 }
 
+# ── Smart port handling — never kill other apps ──
 find_ollama_port() {
   step "Checking Ollama port..."
 
+  # Case 1 — our own container already running
   if docker ps --format '{{.Names}}' | grep -q "^${OLLAMA_CONTAINER}$"; then
     OLLAMA_PORT=$(docker inspect $OLLAMA_CONTAINER \
       --format '{{range $p, $conf := .NetworkSettings.Ports}}{{if $conf}}{{(index $conf 0).HostPort}}{{end}}{{end}}' \
@@ -109,12 +111,14 @@ find_ollama_port() {
     return
   fi
 
+  # Case 2 — port 11434 free — use it
   if ! docker ps --format '{{.Ports}}' | grep -q ":11434->"; then
     OLLAMA_PORT=11434
     success "Port 11434 is free — will use it"
     return
   fi
 
+  # Case 3 — port 11434 taken by another app — use 11435 instead
   warn "Port 11434 is in use by another app — will use 11435 for ShieldOps Ollama"
   OLLAMA_PORT=11435
   success "Will use port 11435 — your other app on 11434 is untouched"
@@ -125,10 +129,12 @@ start_ollama() {
 
   step "Setting up Ollama on port ${OLLAMA_PORT}..."
 
+  # Remove only our own old stopped container — never touch others
   if docker ps -a --format '{{.Names}}' | grep -q "^${OLLAMA_CONTAINER}$"; then
     docker rm -f $OLLAMA_CONTAINER 2>/dev/null || true
   fi
 
+  # Remove volume only if it exists and has no running container using it
   if docker volume ls --format '{{.Name}}' | grep -q "^${OLLAMA_VOLUME}$"; then
     docker volume rm $OLLAMA_VOLUME 2>/dev/null || true
   fi
@@ -165,13 +171,13 @@ pull_model() {
 
 build_scanner() {
   step "Setting up ShieldOps scanner..."
-  if docker images --format '{{.Repository}}:{{.Tag}}' | grep -q "lokesh86186/shieldops:latest"; then
+  if docker images --format '{{.Repository}}:{{.Tag}}' | grep -q "shieldops/shieldops:latest"; then
     success "Scanner already built"
   else
     step "Building from GitHub..."
     rm -rf /tmp/shieldops-build
     git clone https://github.com/kchrllokesh321/ShieldOps.git /tmp/shieldops-build
-    docker build -t lokesh86186/shieldops:latest /tmp/shieldops-build
+    docker build -t shieldops/shieldops:latest /tmp/shieldops-build
     rm -rf /tmp/shieldops-build
     success "Scanner built"
   fi
@@ -179,94 +185,53 @@ build_scanner() {
 
 create_command() {
   step "Creating shieldops command..."
-  local PORT=$OLLAMA_PORT
 
   if [[ "$OS_TYPE" == "windows" ]]; then
     mkdir -p "$HOME/bin"
-    cat > "$HOME/bin/shieldops" << WINCMD
+    cat > "$HOME/bin/shieldops" << 'WINCMD'
 #!/bin/bash
-if [ "\${1}" = "uninstall" ]; then
+if [ "${1}" = "uninstall" ]; then
   curl -fsSL https://raw.githubusercontent.com/kchrllokesh321/ShieldOps/main/install.sh | bash -s -- --uninstall
   exit 0
 fi
-
-IMAGE=""
-if [ "\${1}" = "scan" ]; then
-    IMAGE="\${2}"
-else
-    IMAGE="\${1}"
-fi
-
-if [ -n "\$IMAGE" ]; then
-    if ! docker image inspect "\$IMAGE" > /dev/null 2>&1; then
-        echo -e "\033[1;33m[!] Image '\$IMAGE' not found locally.\033[0m"
-        read -p "Would you like to pull it using your active Docker login? (y/n) " -n 1 -r
-        echo
-        if [[ \$REPLY =~ ^[Yy]\$ ]]; then
-            echo "Pulling image..."
-            docker pull "\$IMAGE" || exit 1
-        else
-            echo -e "\033[0;31m[✗] Scan cancelled. Please pull the image manually first.\033[0m"
-            exit 1
-        fi
-    fi
-fi
-
-docker run --rm \\
-  -v //var/run/docker.sock:/var/run/docker.sock \\
-  -v ~/.docker:/root/.docker:ro \\
-  -e OLLAMA_HOST=host.docker.internal \\
-  -e OLLAMA_PORT=${PORT} \\
-  --network host \\
-  lokesh86186/shieldops:latest "\$@"
+# Detect which port Ollama is actually running on
+OLLAMA_PORT=$(docker inspect shieldops-ollama   --format '{{range $p, $conf := .NetworkSettings.Ports}}{{if $conf}}{{(index $conf 0).HostPort}}{{end}}{{end}}'   2>/dev/null | tr -d '[:space:]')
+OLLAMA_PORT=${OLLAMA_PORT:-11434}
+docker run --rm   -v //var/run/docker.sock:/var/run/docker.sock   -v ~/.docker:/root/.docker:ro   -e OLLAMA_HOST=host.docker.internal   -e OLLAMA_PORT="${OLLAMA_PORT}"   --network host   shieldops/shieldops:latest "$@"
 WINCMD
     chmod +x "$HOME/bin/shieldops"
     export PATH="$HOME/bin:$PATH"
     success "Command installed → shieldops scan <image>"
     warn "To make permanent: echo 'export PATH=\$HOME/bin:\$PATH' >> ~/.bashrc && source ~/.bashrc"
+
   else
+    # Write Linux/Mac wrapper — OLLAMA_HOST resolved at install time
+    RESOLVED_HOST="${OLLAMA_HOST}"
     cat > /tmp/shieldops-cmd << LINCMD
 #!/bin/bash
 if [ "\${1}" = "uninstall" ]; then
   curl -fsSL https://raw.githubusercontent.com/kchrllokesh321/ShieldOps/main/install.sh | bash -s -- --uninstall
   exit 0
 fi
-
-IMAGE=""
-if [ "\${1}" = "scan" ]; then
-    IMAGE="\${2}"
-else
-    IMAGE="\${1}"
-fi
-
-if [ -n "\$IMAGE" ]; then
-    if ! docker image inspect "\$IMAGE" > /dev/null 2>&1; then
-        echo -e "\033[1;33m[!] Image '\$IMAGE' not found locally.\033[0m"
-        read -p "Would you like to pull it using your active Docker login? (y/n) " -n 1 -r
-        echo
-        if [[ \$REPLY =~ ^[Yy]\$ ]]; then
-            echo "Pulling image..."
-            docker pull "\$IMAGE" || exit 1
-        else
-            echo -e "\033[0;31m[✗] Scan cancelled. Please pull the image manually first.\033[0m"
-            exit 1
-        fi
-    fi
-fi
-
-docker run --rm \\
-  -v /var/run/docker.sock:/var/run/docker.sock \\
-  -v ~/.docker:/root/.docker:ro \\
-  -e OLLAMA_HOST=${OLLAMA_HOST} \\
-  -e OLLAMA_PORT=${PORT} \\
-  --network host \\
-  lokesh86186/shieldops:latest "\$@"
+# Detect which port Ollama is actually running on
+OLLAMA_PORT=\$(docker inspect shieldops-ollama \
+  --format '{{range \$p, \$conf := .NetworkSettings.Ports}}{{if \$conf}}{{(index \$conf 0).HostPort}}{{end}}{{end}}' \
+  2>/dev/null | tr -d '[:space:]')
+OLLAMA_PORT=\${OLLAMA_PORT:-11434}
+docker run --rm \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v ~/.docker:/root/.docker:ro \
+  -e OLLAMA_HOST=${RESOLVED_HOST} \
+  -e OLLAMA_PORT="\${OLLAMA_PORT}" \
+  --network host \
+  shieldops/shieldops:latest "\$@"
 LINCMD
     sudo mv /tmp/shieldops-cmd $CMD_PATH
     sudo chmod +x $CMD_PATH
     success "Command installed → shieldops scan <image>"
   fi
 }
+
 
 print_done() {
   echo ""
@@ -283,9 +248,7 @@ print_done() {
   echo -e "  ${CYAN}shieldops scan your-org/your-image:tag${NC}"
   echo ""
   echo -e "  ${BOLD}Uninstall:${NC}  ${CYAN}shieldops uninstall${NC}"
-  echo -e "  ${BOLD}GitHub   :${NC}  https://github.com/kchrllokesh321/ShieldOps"
-  echo ""
-  echo -e "  ${YELLOW}♥ Engine powered by the open-source Trivy scanner by Aqua Security.${NC}"
+  echo -e "  ${BOLD}GitHub  :${NC}   https://github.com/kchrllokesh321/ShieldOps"
   echo ""
 }
 
