@@ -111,54 +111,43 @@ shieldops scan your-org/your-repo:your-tag
 ```text
 [shieldops] Scanning alpine/ollama with Trivy...
  
-============================================================
+======================================================================
   ShieldOps — Security Report
   Image  : alpine/ollama
-  Score  : 42/100  [NEEDS ATTENTION]
-  Model  : qwen2.5:0.5b
-============================================================
-  CRITICAL    1  |  HIGH    8  |  MEDIUM   28  |  LOW    1
-============================================================
- 
-  AI analysis with qwen2.5:0.5b
- 
-------------------------------------------------------------
- 
-  CRITICAL (1 found)
- 
-  CVE  : CVE-2025-68121
-  Pkg  : stdlib
-  Fix  : 1.24.13
-  CVSS : 9.8 / 10  (NETWORK)
-  AI   : An attacker can exploit a flaw in TLS session
-         resumption to bypass certificate validation,
-         allowing man-in-the-middle attacks on encrypted
-         connections. Upgrade stdlib to 1.24.13.
- 
-------------------------------------------------------------
- 
-  HIGH (8 found, 3 explained)
- 
-  CVE  : CVE-2026-32285
-  Pkg  : github.com/buger/jsonparser
-  Fix  : 1.1.2
-  AI   : An attacker can use a negative slice index to
-         cause a runtime panic, leading to denial of
-         service. Upgrade jsonparser to 1.1.2.
- 
-  ... and 5 more: CVE-2025-22874  CVE-2025-47907  ...
- 
-------------------------------------------------------------
- 
-  LOW (1 found — no AI needed)
- 
-  CVE-2026-27139  |  stdlib  |  fix: 1.25.8, 1.26.1
- 
-------------------------------------------------------------
- 
-============================================================
-  Action : Fix 1 Critical CVEs immediately.
-============================================================
+  Score  : 58/100  [NEEDS ATTENTION]
+  Model  : qwen2.5:0.5b  |  Engine: ShieldOps Core + NVD
+======================================================================
+
+  +----------+------+
+  | Severity | Count|
+  +----------+------+
+  | CRITICAL | 2    |
+  | HIGH     | 9    |
+  | MEDIUM   | 16   |
+  | LOW      | 2    |
+  +----------+------+
+
+  AI explanations — enriched from NVD database
+
+  CRITICAL (2 found)
+
+  +--------------------+--------------+---------------+----------------------------------------------+----------+
+  | CVE ID             | Package      | Fix Version   | Risk Summary                                 | Priority |
+  +--------------------+--------------+---------------+----------------------------------------------+----------+
+  | CVE-2025-68121     | stdlib       | 1.24.13       | 1) An attacker can exploit a flaw in TLS     | Critical |
+  |                    |              |               | session resumption to bypass certificate     |          |
+  |                    |              |               | validation. 2) Upgrade stdlib to version     |          |
+  |                    |              |               | 1.24.13 or higher.                           |          |
+  +--------------------+--------------+---------------+----------------------------------------------+----------+
+  | CVE-2026-33186     | grpc         | no fix        | 1) An attacker with network access can send  | Critical |
+  |                    |              |               | unauthorized requests bypassing auth checks. |          |
+  |                    |              |               | 2) There is no known fix available yet.      |          |
+  +--------------------+--------------+---------------+----------------------------------------------+----------+
+
+======================================================================
+  Action : Fix 2 Critical CVEs immediately.
+  Note   : 'no fix' means the base OS has not released a patch yet.
+======================================================================
 ```
  
 ---
