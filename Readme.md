@@ -25,13 +25,13 @@ docker image → Trivy scans → CVE list → Qwen explains → fix suggestion �
 ### Linux / macOS — one command
 
 ```bash
-curl -fsSL [https://raw.githubusercontent.com/kchrllokesh321/ShieldOps/main/install.sh](https://raw.githubusercontent.com/kchrllokesh321/ShieldOps/main/install.sh) | bash
+curl -fsSL https://raw.githubusercontent.com/kchrllokesh321/ShieldOps/main/install.sh | bash
 ```
 
 ### Windows — one command (Git Bash)
 
 ```bash
-curl -fsSL [https://raw.githubusercontent.com/kchrllokesh321/ShieldOps/main/install.sh](https://raw.githubusercontent.com/kchrllokesh321/ShieldOps/main/install.sh) | bash
+curl -fsSL https://raw.githubusercontent.com/kchrllokesh321/ShieldOps/main/install.sh | bash
 ```
 
 > Requires Docker Desktop to be installed and running. That is the only dependency.
