@@ -34,7 +34,10 @@ COPY scanner.py .
 #  Optional for faster NVD lookups (removes rate limit):
 #    NVD_API_KEY    — free at https://nvd.nist.gov/developers/request-an-api-key
 # ─────────────────────────────────────────────
-ENV GROQ_API_KEY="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"
+ENV GROQ_API_KEY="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"
 ENV NVD_API_KEY="93d2813b-3e7b-45f5-a4ad-33981a17314a"
 
 ENTRYPOINT ["python", "scanner.py"]
+
+
+
