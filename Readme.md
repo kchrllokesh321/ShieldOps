@@ -1,7 +1,7 @@
 
 
 # ShieldOps
- 
+  
 **AI-powered DevSecOps platform — built for everyone.**
  
 Scan any Docker image for vulnerabilities. Get plain-English AI explanations. Get the exact fix. Block bad images from deploying. All running locally — no cloud, no API keys, no data sent anywhere.
