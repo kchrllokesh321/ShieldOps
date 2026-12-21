@@ -1,0 +1,26 @@
+services:
+  ollama:
+    image: ollama/ollama
+    container_name: shieldops-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - shieldops-models:/root/.ollama
+    restart: unless-stopped
+
+  scanner:
+    build: .
+    image: lokesh86186/shieldops:latest  # <-- Pointing to your Docker Hub!
+    container_name: shieldops-scanner
+    depends_on:
+      - ollama
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - TRIVY_NO_PROGRESS=true
+    profiles:
+      - scan
+
+volumes:
+  shieldops-models:
+    name: shieldops-models

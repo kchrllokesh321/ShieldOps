@@ -1,0 +1,8 @@
+ollama-data/
+trivy-output/
+__pycache__/
+*.pyc
+.env
+.DS_Store
+Thumbs.db
+groq-api-key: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
