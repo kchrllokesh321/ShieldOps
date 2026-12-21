@@ -125,4 +125,7 @@ separate job confirms the existing container scanner still builds and scans
   processes, files and connections.
 - On Linux it observes only the syscalls listed in the observation document. It does not see
   every file or network operation, and it does not block any of them.
+- Reliability measurements for the tested Ubuntu 24.04 kernel are in
+  [`docs/ai-agent-security/PHASE-2.5-RELIABILITY.md`](../docs/ai-agent-security/PHASE-2.5-RELIABILITY.md).
+  Other kernels and Debian were not run.
 - It never executes commands found in events, policies or model output.

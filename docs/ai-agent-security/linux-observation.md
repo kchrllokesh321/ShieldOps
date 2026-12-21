@@ -32,9 +32,10 @@ collector does not see every file operation on the machine.
 
 - Linux with tracefs mounted at `/sys/kernel/tracing` or `/sys/kernel/debug/tracing`.
 - Ring-buffer maps: kernel 5.8 or later.
-- Load permission: root, or `CAP_BPF` and `CAP_PERFMON`. Missing permission
-  makes `monitor start` exit with status 2. It does not crash and it does not
-  fall back to a silent no-op that looks like monitoring.
+- Load permission: root, or `CAP_BPF` and `CAP_PERFMON`, and read access to
+  tracefs. On the Ubuntu 24.04 host used for Phase 2.5, tracefs was mode
+  `0700`, so `CAP_BPF` and `CAP_PERFMON` alone still exited 2. Missing
+  permission makes `monitor start` exit with status 2.
 - Build: `clang` with the BPF target. The workspace pins Rust 1.100.1.
 - BTF is useful for other eBPF tools. This collector reads tracepoint layouts
   from tracefs at startup, so a layout change does not require a rebuild.
@@ -82,6 +83,15 @@ queue when no dashboard or network is available.
   create a feedback loop.
 - Monitor start, stop, capability results and loss are appended to the same
   audit chain as policy decisions.
+- `monitor stop` waits for the collector to write its stop record. The
+  collector reads the ring in batches, so status and the loss counter keep
+  moving while a backlog is stored. Stop flushes the ring for up to 20
+  seconds. If the collector is killed, `monitor status` exits 2 when the
+  status file still says `running: true`. A full disk or other store error is
+  written to the status file as `running: false`.
+- Recorded PIDs are translated into the collector's pid namespace. On the
+  Phase 2.5 host, raw eBPF PIDs did not match `/proc`, and `/proc` lookups
+  failed until that translation was added.
 
 ## Test matrix
 
@@ -103,9 +113,11 @@ unprivileged permission test still runs.
 | Permission failure | unprivileged `monitor start` exits 2 | unit/CLI test |
 | PID reuse | Phase 1 attribution test, unchanged | unit test |
 
-Supported target for this phase is Linux 5.8+ with tracefs. The only kernel
-actually exercised here is **6.12**. Other kernels and distributions in the
-table below are the intended support range, not results from this run:
+Phase 2.5 validation results are in
+[`PHASE-2.5-RELIABILITY.md`](PHASE-2.5-RELIABILITY.md). The only environment
+actually exercised is Ubuntu 24.04 with kernel 6.12. On that host, tracefs is
+mode `0700`, so an unprivileged process cannot monitor even if it is given
+capabilities. Other kernels and distributions below were not run:
 
 | Kernel | Distributions | Status |
 |---|---|---|
@@ -119,7 +131,10 @@ No Windows or macOS collector was added.
 
 ## Overhead measured here
 
-On this VM, kernel 6.12, one 8-second observation run:
+Phase 2.5 measurements, including loss under a paused collector and under a
+4-second open flood, are in
+[`PHASE-2.5-RELIABILITY.md`](PHASE-2.5-RELIABILITY.md). The Phase 2 sample
+below is an earlier run on the same kernel:
 
 - 4,000 `open("/etc/hostname")` calls took 0.028 s with no collector and 0.035 s
   while the collector was running.
