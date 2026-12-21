@@ -1,0 +1,73 @@
+# Known AI agents and how to recognise their processes.
+#
+# Matching (see crates/attribution):
+#   * a matcher matches when every field it lists matches; within a field any value matches
+#   * exe_names     — executable basename, case-insensitive
+#   * path_contains — substring of the full executable path, case-insensitive
+#   * argv_contains — substring of any argument
+#   * name/argv matches give confidence "likely"; add verified `signers` (Authenticode
+#     publisher, macOS Team ID) or `sha256` values to reach "confirmed"
+#   * agents are checked in order and the first match wins, so keep specific entries first
+#
+# Signers are intentionally empty: fill them only from identities verified against the
+# vendor's signed release binaries, never from guesses.
+
+schema_version: 1
+agents:
+  - id: claude-code
+    name: Claude Code
+    vendor: Anthropic
+    match:
+      - exe_names: [claude, claude.exe]
+      - exe_names: [node, node.exe, bun, bun.exe]
+        argv_contains: ["@anthropic-ai/claude-code"]
+
+  - id: codex-cli
+    name: Codex CLI
+    vendor: OpenAI
+    match:
+      - exe_names: [codex, codex.exe]
+      - exe_names: [node, node.exe]
+        argv_contains: ["@openai/codex"]
+
+  - id: gemini-cli
+    name: Gemini CLI
+    vendor: Google
+    match:
+      - exe_names: [gemini, gemini.exe]
+      - exe_names: [node, node.exe]
+        argv_contains: ["@google/gemini-cli"]
+
+  - id: copilot-cli
+    name: GitHub Copilot CLI
+    vendor: GitHub
+    match:
+      - exe_names: [copilot, copilot.exe]
+      - exe_names: [node, node.exe]
+        argv_contains: ["@github/copilot"]
+
+  - id: cursor-agent
+    name: Cursor Agent CLI
+    vendor: Anysphere
+    match:
+      - exe_names: [cursor-agent, cursor-agent.exe]
+
+  - id: aider
+    name: Aider
+    match:
+      - exe_names: [aider, aider.exe]
+      - exe_names: [python, python3, python.exe, python3.exe]
+        argv_contains: ["aider"]
+
+  - id: goose
+    name: Goose
+    vendor: Block
+    match:
+      - exe_names: [goose, goose.exe]
+
+  - id: opencode
+    name: opencode
+    match:
+      - exe_names: [opencode, opencode.exe]
+      - exe_names: [node, node.exe, bun, bun.exe]
+        argv_contains: ["opencode-ai"]

@@ -1,0 +1,29 @@
+[package]
+name = "agentctl"
+description = "shieldops-agent: local command-line tool for the ShieldOps agent security daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "shieldops-agent"
+path = "src/main.rs"
+
+[dependencies]
+events.workspace = true
+redact.workspace = true
+attribution.workspace = true
+policy.workspace = true
+queue.workspace = true
+platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

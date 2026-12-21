@@ -1,0 +1,38 @@
+# Network allow-list for coding agents, as a dry run.
+#
+# `observe_only: true` keeps the rule in "would_deny" even though the bundle is enforcing,
+# so you can check the allow-list against real traffic first. Remove it to enforce.
+#
+# Host names are matched against the hostname the daemon correlates from DNS lookups; a
+# connection seen only by IP address matches `cidrs`, not `hosts`.
+
+schema_version: 1
+policy_id: egress-allowlist
+version: 1
+mode: enforce
+
+rules:
+  - id: coding-agent-egress
+    subjects: { agents: [claude-code, codex-cli, gemini-cli, copilot-cli, cursor-agent, aider] }
+    actions: [net.connect]
+    except:
+      hosts:
+        - api.anthropic.com
+        - "*.anthropic.com"
+        - api.openai.com
+        - generativelanguage.googleapis.com
+        - api.githubcopilot.com
+        - "*.cursor.sh"
+        - github.com
+        - "*.github.com"
+        - "*.githubusercontent.com"
+        - registry.npmjs.org
+        - pypi.org
+        - files.pythonhosted.org
+        - crates.io
+        - static.crates.io
+        - index.crates.io
+      cidrs: [127.0.0.0/8, "::1/128"]
+    effect: deny
+    severity: MEDIUM
+    observe_only: true

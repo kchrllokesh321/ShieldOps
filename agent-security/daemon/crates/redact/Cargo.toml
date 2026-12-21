@@ -1,0 +1,19 @@
+[package]
+name = "redact"
+description = "Credential and secret redaction applied before events are stored or uploaded"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+events.workspace = true
+regex.workspace = true
+sha2.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://shieldops.dev/schemas/agent-security/policy-v1.json",
+  "title": "ShieldOps AI Agent Security policy bundle",
+  "description": "Structural schema for editors and the backend. The daemon applies additional semantic checks (action/object compatibility, glob syntax, reserved ids).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "policy_id", "version"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "policy_id": { "$ref": "#/$defs/ident" },
+    "version": { "type": "integer", "minimum": 0 },
+    "description": { "type": "string" },
+    "mode": { "enum": ["observe", "enforce"], "default": "observe" },
+    "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" }, "default": [] }
+  },
+  "$defs": {
+    "ident": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$" },
+    "action": {
+      "enum": [
+        "process.exec", "process.exit",
+        "file.read", "file.write", "file.create", "file.rename", "file.delete",
+        "net.connect", "net.listen", "net.dns"
+      ]
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "subjects", "actions", "effect"],
+      "properties": {
+        "id": { "$ref": "#/$defs/ident" },
+        "description": { "type": "string" },
+        "subjects": { "$ref": "#/$defs/subjects" },
+        "actions": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/action" } },
+        "objects": { "$ref": "#/$defs/objects" },
+        "except": { "$ref": "#/$defs/objects" },
+        "effect": { "enum": ["deny", "allow", "alert", "audit"] },
+        "severity": { "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"], "default": "LOW" },
+        "observe_only": { "type": "boolean", "default": false }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "effect": { "const": "allow" } } },
+          "then": {
+            "properties": {
+              "subjects": { "properties": { "applies_to_unknown": { "const": false } } }
+            }
+          }
+        },
+        {
+          "if": { "required": ["observe_only"], "properties": { "observe_only": { "const": true } } },
+          "then": { "properties": { "effect": { "const": "deny" } } }
+        }
+      ]
+    },
+    "subjects": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["agents"],
+      "properties": {
+        "agents": {
+          "type": "array",
+          "items": { "anyOf": [{ "const": "*" }, { "$ref": "#/$defs/ident" }] }
+        },
+        "min_confidence": { "enum": ["likely", "confirmed"], "default": "likely" },
+        "applies_to_unknown": { "type": "boolean", "default": false }
+      }
+    },
+    "objects": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "paths": { "type": "array", "items": { "$ref": "#/$defs/path_glob" } },
+        "executables": { "type": "array", "items": { "$ref": "#/$defs/path_glob" } },
+        "hosts": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^(\\*\\.)?[^*/\\s]+$" }
+        },
+        "cidrs": { "type": "array", "items": { "type": "string" } },
+        "ports": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 65535 },
+              { "type": "string", "pattern": "^[0-9]{1,5}(-[0-9]{1,5})?$" }
+            ]
+          }
+        },
+        "exe_sha256": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" }
+        }
+      }
+    },
+    "path_glob": {
+      "type": "string",
+      "description": "Absolute glob. ~/ expands to every user's home directory; ** crosses directories.",
+      "pattern": "^(/|~/|\\*\\*/|[A-Za-z?*]:[/\\\\])"
+    }
+  }
+}

@@ -1,0 +1,27 @@
+[package]
+name = "policy"
+description = "Deterministic, offline policy engine for the ShieldOps agent security daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+events.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_norway.workspace = true
+globset.workspace = true
+ipnet.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+jsonschema.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

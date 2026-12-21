@@ -1,0 +1,15 @@
+[package]
+name = "attribution"
+description = "AI agent discovery and process attribution with explicit confidence levels"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+events.workspace = true
+serde.workspace = true
+serde_norway.workspace = true
+thiserror.workspace = true
+[lints]
+workspace = true

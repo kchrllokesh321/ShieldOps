@@ -1,0 +1,79 @@
+# Starter policy for new devices: observation only, nothing is blocked.
+# Deny rules here are recorded as "would_deny" so you can see what enforcement would do
+# before turning it on.
+
+schema_version: 1
+policy_id: observe-default
+version: 1
+description: Record AI-agent activity and flag access to credentials and persistence locations.
+mode: observe
+
+rules:
+  - id: credential-read
+    description: Agents reading credentials, keys and cloud CLI tokens.
+    subjects: { agents: ["*"] }
+    actions: [file.read]
+    objects:
+      paths:
+        - ~/.ssh/**
+        - ~/.aws/credentials
+        - ~/.aws/sso/cache/**
+        - ~/.config/gcloud/**
+        - ~/.azure/**
+        - ~/.kube/config
+        - ~/.docker/config.json
+        - ~/.netrc
+        - ~/.git-credentials
+        - ~/.npmrc
+        - ~/.pypirc
+        - ~/.gnupg/**
+        - ~/.shieldops/config
+        - "**/.env"
+        - "**/.env.*"
+    except:
+      paths:
+        - ~/.ssh/known_hosts
+        - ~/.ssh/*.pub
+        - "**/.env.example"
+    effect: deny
+    severity: HIGH
+
+  - id: persistence-write
+    description: Agents adding shell start-up code, SSH keys, autostart entries or cron jobs.
+    subjects: { agents: ["*"] }
+    actions: [file.write, file.create, file.rename, file.delete]
+    objects:
+      paths:
+        - ~/.ssh/**
+        - ~/.bashrc
+        - ~/.bash_profile
+        - ~/.zshrc
+        - ~/.profile
+        - ~/.config/autostart/**
+        - ~/.config/systemd/user/**
+        - ~/Library/LaunchAgents/**
+        - /etc/cron*/**
+        - /var/spool/cron/**
+    effect: deny
+    severity: HIGH
+
+  - id: privilege-escalation
+    description: Agents invoking sudo-style tools.
+    subjects: { agents: ["*"] }
+    actions: [process.exec]
+    objects:
+      executables: ["**/sudo", "**/su", "**/doas", "**/pkexec", "**/runas.exe"]
+    effect: alert
+    severity: HIGH
+
+  - id: agent-exec
+    subjects: { agents: ["*"] }
+    actions: [process.exec]
+    effect: audit
+    severity: LOW
+
+  - id: agent-network
+    subjects: { agents: ["*"] }
+    actions: [net.connect, net.listen]
+    effect: audit
+    severity: LOW

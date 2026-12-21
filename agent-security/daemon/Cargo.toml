@@ -1,0 +1,53 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/events",
+    "crates/redact",
+    "crates/attribution",
+    "crates/policy",
+    "crates/queue",
+    "crates/platform",
+    "crates/agentctl",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+
+[workspace.dependencies]
+events = { path = "crates/events" }
+redact = { path = "crates/redact" }
+attribution = { path = "crates/attribution" }
+policy = { path = "crates/policy" }
+queue = { path = "crates/queue" }
+platform = { path = "crates/platform" }
+
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+serde_norway = "0.9.42"
+uuid = { version = "1.29.3", features = ["v7", "serde"] }
+chrono = { version = "0.4.46", default-features = false, features = ["std", "clock", "serde"] }
+sha2 = "0.11.3"
+hex = "0.4.3"
+globset = "0.4.22"
+ipnet = { version = "2.12.3", features = ["serde"] }
+regex = "1.13.2"
+thiserror = "2.0.21"
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+proptest = "1.12.0"
+jsonschema = { version = "0.67.0", default-features = false }
+tempfile = "3.27.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
