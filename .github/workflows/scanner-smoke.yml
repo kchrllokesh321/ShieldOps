@@ -1,0 +1,36 @@
+# Regression guard: the existing Docker vulnerability scanner must keep building and
+# scanning while the agent-security module is developed alongside it.
+name: scanner smoke test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  scanner:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build scanner image
+        run: docker build -t shieldops-scanner:ci .
+      - name: Image contains only the scanner
+        run: |
+          contents="$(docker run --rm --entrypoint ls shieldops-scanner:ci /app)"
+          echo "$contents"
+          test "$contents" = "scanner.py"
+      - name: No API keys baked into the image
+        run: |
+          env_vars="$(docker image inspect shieldops-scanner:ci --format '{{json .Config.Env}}')"
+          echo "$env_vars"
+          ! echo "$env_vars" | grep -Eq 'GROQ_API_KEY=.+|NVD_API_KEY=.+'
+      - name: version
+        run: docker run --rm shieldops-scanner:ci version
+      - name: Offline scan of a public image
+        run: |
+          docker pull alpine:3.20
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            shieldops-scanner:ci scan alpine:3.20 --offline | tee scan.txt
+          grep -q "Container Security Report" scan.txt

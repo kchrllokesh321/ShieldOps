@@ -1,0 +1,90 @@
+name: agent-security daemon
+
+on:
+  push:
+    paths:
+      - "agent-security/**"
+      - ".github/workflows/agent-security-daemon.yml"
+  pull_request:
+    paths:
+      - "agent-security/**"
+      - ".github/workflows/agent-security-daemon.yml"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: agent-security/daemon
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: agent-security/daemon
+      - name: rustfmt
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: test
+        run: cargo test --workspace --locked
+      - name: example policies evaluate offline
+        shell: bash
+        run: |
+          cargo run --locked -q -p agentctl -- policy evaluate \
+            --policy ../policies/examples/protect-secrets.yaml \
+            --events ../policies/samples/claude-session.jsonl \
+            --target-os linux
+
+  cargo-deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: agent-security/daemon/Cargo.toml
+          command: check advisories bans licenses sources
+
+  fuzz:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent-security/daemon/fuzz
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install nightly and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo +nightly install cargo-fuzz --locked
+      - name: Seed corpora
+        run: |
+          mkdir -p corpus/policy_parse corpus/event_evaluate corpus/redact corpus/catalog_parse
+          cp ../../policies/examples/*.yaml corpus/policy_parse/
+          cp ../../policies/samples/*.jsonl corpus/event_evaluate/
+          cp ../../policies/agent-catalog.yaml corpus/catalog_parse/
+          printf 'GROQ_API_KEY=gsk_example\nAuthorization: Bearer abcdefgh12345678\n' > corpus/redact/seed
+      - name: Fuzz each target for 60 seconds
+        run: |
+          for t in policy_parse event_evaluate redact catalog_parse; do
+            cargo +nightly fuzz run "$t" "corpus/$t" -- -max_total_time=60 -max_len=4096
+          done
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: agent-security/daemon/fuzz/artifacts

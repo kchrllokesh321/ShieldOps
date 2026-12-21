@@ -1,0 +1,5 @@
+# Keep the scanner image build context to what the root Dockerfile uses.
+agent-security/
+docs/
+.github/
+.git/
