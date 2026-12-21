@@ -18,8 +18,6 @@ WORKDIR /app
 COPY scanner.py .
 
 
-ENV GROQ_API_KEY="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"
-ENV NVD_API_KEY="93d2813b-3e7b-45f5-a4ad-33981a17314a"
 
 ENTRYPOINT ["python", "scanner.py"]
 
