@@ -101,4 +101,13 @@ mod tests {
     fn rejects_short_buffer() {
         assert!(decode_event(&[0u8; 8]).is_none());
     }
+
+    #[test]
+    fn malformed_bytes_do_not_panic() {
+        let mut buf = vec![0xffu8; EVENT_SIZE];
+        buf[0] = 99;
+        let ev = decode_event(&buf).expect("full-size record still decodes");
+        assert_eq!(ev.kind, 99);
+        assert!(decode_event(&buf[..EVENT_SIZE - 1]).is_none());
+    }
 }

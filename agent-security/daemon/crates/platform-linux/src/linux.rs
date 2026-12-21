@@ -203,10 +203,19 @@ impl LinuxCollector {
         }
     }
 
-    /// Drain currently available ring-buffer records. Does not block.
+    /// Read up to `POLL_BATCH` ring-buffer records. Does not block.
+    ///
+    /// The monitor checks the stop file, the loss counter, and the status file
+    /// between batches. Draining an unbounded backlog in one call delayed those
+    /// checks until every queued record had been written to SQLite.
     pub fn poll_raw(&mut self) -> Result<Vec<RawEvent>, AdapterError> {
         let mut out = Vec::new();
-        while let Some(item) = self.ring.next() {
+        let mut taken = 0usize;
+        while taken < POLL_BATCH {
+            let Some(item) = self.ring.next() else {
+                break;
+            };
+            taken += 1;
             let bytes: &[u8] = &item;
             if let Some(ev) = decode_event(bytes)
                 && ev.kind != 0
@@ -239,7 +248,10 @@ impl LinuxCollector {
     }
 }
 
-const OFFSET_BYTES: usize = 23 * 4;
+const OFFSET_BYTES: usize = 27 * 4;
+
+/// Records consumed from the ring before the collector returns to its control loop.
+const POLL_BATCH: usize = 256;
 
 fn missing(name: &'static str) -> AdapterError {
     AdapterError::Io(std::io::Error::other(format!("eBPF map {name} missing")))
@@ -407,6 +419,13 @@ fn read_offsets(self_tgid: u32) -> Result<[u8; OFFSET_BYTES], AdapterError> {
         field_offset("syscalls", "sys_enter_connect", "addrlen"),
         self_tgid,
     ];
+    let (pidns_dev, pidns_ino) = pid_namespace_id();
+    let extra = [
+        pidns_dev as u32,
+        (pidns_dev >> 32) as u32,
+        pidns_ino as u32,
+        (pidns_ino >> 32) as u32,
+    ];
     if vals[0] == u32::MAX || vals[2] == u32::MAX || vals[4] == u32::MAX {
         return Err(AdapterError::Io(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
@@ -414,10 +433,18 @@ fn read_offsets(self_tgid: u32) -> Result<[u8; OFFSET_BYTES], AdapterError> {
         )));
     }
     let mut out = [0u8; OFFSET_BYTES];
-    for (i, v) in vals.iter().enumerate() {
+    for (i, v) in vals.iter().chain(extra.iter()).enumerate() {
         out[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
     }
     Ok(out)
+}
+
+fn pid_namespace_id() -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    match fs::metadata("/proc/self/ns/pid") {
+        Ok(meta) => (meta.dev(), meta.ino()),
+        Err(_) => (0, 0),
+    }
 }
 
 #[cfg(test)]

@@ -29,6 +29,7 @@ static long (*bpf_probe_read_user_str)(void *dst, u32 size, const void *unsafe_p
 static long (*bpf_probe_read_kernel_str)(void *dst, u32 size, const void *unsafe_ptr) = (void *)115;
 static void *(*bpf_ringbuf_reserve)(void *ringbuf, u64 size, u64 flags) = (void *)131;
 static void (*bpf_ringbuf_submit)(void *data, u64 flags) = (void *)132;
+static long (*bpf_get_ns_current_pid_tgid)(u64 dev, u64 ino, void *nsdata, u32 size) = (void *)120;
 #define PATH_LEN 192
 #define KIND_FORK 1
 #define KIND_EXEC 2
@@ -93,6 +94,15 @@ struct offsets {
     u32 connect_addr;
     u32 connect_len;
     u32 self_tgid;
+    u32 pidns_dev_lo;
+    u32 pidns_dev_hi;
+    u32 pidns_ino_lo;
+    u32 pidns_ino_hi;
+};
+
+struct pidns_id {
+    u32 pid;
+    u32 tgid;
 };
 
 struct {
@@ -140,10 +150,48 @@ static u32 ppid_of(u32 tgid) {
     return p ? *p : 0;
 }
 
+static u64 cfg_u64(u32 lo, u32 hi) {
+    return ((u64)hi << 32) | lo;
+}
+
+// PIDs from bpf_get_current_pid_tgid() and from sched tracepoints are not always
+// the PIDs visible in this process's /proc. Translate to the collector's pid
+// namespace so attribution can read /proc/<pid> and so the collector can ignore
+// its own thread group.
+static int current_ns_id(struct offsets *c, u32 *pid, u32 *tgid) {
+    u64 id = bpf_get_current_pid_tgid();
+    *pid = (u32)id;
+    *tgid = id >> 32;
+    if (!c || (!c->pidns_dev_lo && !c->pidns_dev_hi && !c->pidns_ino_lo && !c->pidns_ino_hi))
+        return 0;
+    struct pidns_id ns;
+    ns.pid = 0;
+    ns.tgid = 0;
+    u64 dev = cfg_u64(c->pidns_dev_lo, c->pidns_dev_hi);
+    u64 ino = cfg_u64(c->pidns_ino_lo, c->pidns_ino_hi);
+    if (bpf_get_ns_current_pid_tgid(dev, ino, &ns, sizeof(ns)) != 0 || ns.tgid == 0)
+        return 0;
+    *pid = ns.pid;
+    *tgid = ns.tgid;
+    return 1;
+}
+
+static u32 ns_pid_from_kernel(u32 kernel_pid, u32 kernel_tgid, u32 ns_tgid) {
+    if (kernel_tgid == ns_tgid)
+        return kernel_pid;
+    // Same pid namespace keeps a stable difference between the two numberings
+    // at one instant. Fork child ids come from the tracepoint, not from current.
+    long delta = (long)kernel_tgid - (long)ns_tgid;
+    long translated = (long)kernel_pid - delta;
+    if (translated <= 0)
+        return kernel_pid;
+    return (u32)translated;
+}
+
 static struct event *reserve(u8 kind) {
     struct offsets *c = cfg();
-    u64 id = bpf_get_current_pid_tgid();
-    u32 tgid = id >> 32;
+    u32 pid = 0, tgid = 0;
+    current_ns_id(c, &pid, &tgid);
     if (c && c->self_tgid && tgid == c->self_tgid)
         return 0;
     struct event *e = bpf_ringbuf_reserve(&EVENTS, sizeof(*e), 0);
@@ -153,7 +201,7 @@ static struct event *reserve(u8 kind) {
     }
     __builtin_memset(e, 0, sizeof(*e));
     e->kind = kind;
-    e->pid = (u32)id;
+    e->pid = pid;
     e->tgid = tgid;
     e->ppid = ppid_of(tgid);
     e->uid = (u32)bpf_get_current_uid_gid();
@@ -221,6 +269,11 @@ int on_fork(void *ctx) {
     u32 parent = 0, child = 0;
     if (read_u32(ctx, c->fork_parent, &parent) || read_u32(ctx, c->fork_child, &child))
         return 0;
+    u32 ns_pid = 0, ns_tgid = 0;
+    if (current_ns_id(c, &ns_pid, &ns_tgid)) {
+        child = ns_pid_from_kernel(child, parent, ns_tgid);
+        parent = ns_tgid;
+    }
     bpf_map_update_elem(&PPIDS, &child, &parent, 0);
     struct event *e = reserve(KIND_FORK);
     if (!e)
@@ -237,13 +290,9 @@ int on_exec(void *ctx) {
     struct offsets *c = cfg();
     if (!c)
         return 0;
-    u32 pid = 0;
-    read_u32(ctx, c->exec_pid, &pid);
     struct event *e = reserve(KIND_EXEC);
     if (!e)
         return 0;
-    if (pid)
-        e->tgid = pid;
     u32 loc = 0;
     if (read_u32(ctx, c->exec_filename, &loc) == 0) {
         u32 str_off = loc & 0xffff;
@@ -258,18 +307,15 @@ int on_exit(void *ctx) {
     struct offsets *c = cfg();
     if (!c)
         return 0;
-    u64 id = bpf_get_current_pid_tgid();
-    u32 pid = (u32)id;
-    u32 tgid = id >> 32;
+    u32 pid = 0, tgid = 0;
+    current_ns_id(c, &pid, &tgid);
     // Thread exits are ignored; only the thread-group leader ends the process.
     if (pid != tgid)
         return 0;
-    u32 traced = 0;
-    read_u32(ctx, c->exit_pid, &traced);
     struct event *e = reserve(KIND_EXIT);
     if (e) {
-        if (traced)
-            e->tgid = traced;
+        e->tgid = tgid;
+        e->pid = pid;
         bpf_ringbuf_submit(e, 0);
     }
     bpf_map_delete_elem(&PPIDS, &tgid);

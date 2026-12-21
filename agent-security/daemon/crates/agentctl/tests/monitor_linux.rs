@@ -87,6 +87,36 @@ fn unprivileged_start_fails_without_crashing() {
 }
 
 #[test]
+fn stale_status_is_not_reported_as_running() {
+    let dir = tempfile_dir();
+    std::fs::write(
+        dir.join("monitor.status.json"),
+        r#"{"running":true,"pid":999999,"events_seen":3}"#,
+    )
+    .expect("status");
+    let out = bin()
+        .args([
+            "monitor",
+            "status",
+            "--state-dir",
+            dir.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("status");
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("collector process is not running"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn capabilities_reports_linux_probe() {
     let out = bin()
         .args(["monitor", "capabilities"])

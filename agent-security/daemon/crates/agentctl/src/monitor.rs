@@ -73,11 +73,21 @@ pub fn stop(state_dir: &Path) -> Result<ExitCode> {
         .with_context(|| format!("no monitor pid file in {}", state_dir.display()))?;
     let pid = pid.trim();
     fs::write(state_dir.join("monitor.stop"), b"stop\n")?;
-    // Best-effort signal; the stop file is what the loop watches.
+    // The loop notices the stop file, finishes the records already in the ring,
+    // and writes the stop audit record itself. A full ring can take longer than
+    // a few seconds to store. A signal is only a fallback if that does not happen.
+    for _ in 0..300 {
+        if !pid_alive(pid) {
+            let _ = fs::remove_file(&pid_path);
+            println!("monitor stopped");
+            return Ok(ExitCode::SUCCESS);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
     let _ = std::process::Command::new("kill")
         .args(["-TERM", pid])
         .status();
-    for _ in 0..50 {
+    for _ in 0..20 {
         if !pid_alive(pid) {
             let _ = fs::remove_file(&pid_path);
             println!("monitor stopped");
@@ -92,6 +102,36 @@ pub fn status(state_dir: &Path) -> Result<ExitCode> {
     let path = state_dir.join("monitor.status.json");
     let text = fs::read_to_string(&path)
         .with_context(|| format!("no status file at {}", path.display()))?;
+    let mut value: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::json!({
+        "running": false,
+        "error": "status file is not valid JSON",
+    }));
+    let claimed_running = value
+        .get("running")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let pid = value
+        .get("pid")
+        .and_then(|v| v.as_u64())
+        .map(|p| p.to_string())
+        .or_else(|| {
+            fs::read_to_string(state_dir.join("monitor.pid"))
+                .ok()
+                .map(|s| s.trim().to_string())
+        });
+    if claimed_running && pid.as_deref().is_none_or(|p| !pid_alive(p)) {
+        value["running"] = serde_json::json!(false);
+        value["stale"] = serde_json::json!(true);
+        value["error"] = serde_json::json!(
+            "collector process is not running; the last status file was left behind after termination"
+        );
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(ExitCode::from(2));
+    }
+    if value.get("error").is_some() && !claimed_running {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(ExitCode::from(2));
+    }
     print!("{text}");
     if !text.ends_with('\n') {
         println!();
@@ -218,23 +258,35 @@ fn run_foreground(opts: MonitorOpts) -> Result<ExitCode> {
     let started = Instant::now();
     let mut last_lost = 0u64;
     let process_cpu_start = process_cpu_ms();
+    let mut stop_deadline: Option<Instant> = None;
 
     loop {
-        if opts.state_dir.join("monitor.stop").exists() {
-            break;
+        if stop_deadline.is_none() && opts.state_dir.join("monitor.stop").exists() {
+            // Keep reading until the ring is empty or the flush deadline passes.
+            // Status, loss accounting and this deadline are checked between batches.
+            stop_deadline = Some(Instant::now() + Duration::from_secs(20));
         }
-        if let Some(limit) = opts.duration
+        if stop_deadline.is_none()
+            && let Some(limit) = opts.duration
             && started.elapsed() >= limit
         {
             break;
         }
-        let batch = collector.poll_raw().map_err(|e| anyhow::anyhow!(e))?;
+        let batch = match collector.poll_raw() {
+            Ok(batch) => batch,
+            Err(e) => {
+                let msg = format!("ring-buffer read failed: {e}");
+                write_failed_status(&opts.state_dir, &msg)?;
+                bail!("{msg}");
+            }
+        };
+        let batch_empty = batch.is_empty();
         for raw in batch {
             counters.seen += 1;
             if raw.kind == KIND_FORK {
                 counters.forks += 1;
             }
-            if handle_raw(
+            match handle_raw(
                 &raw,
                 &mut table,
                 &mut procs,
@@ -242,14 +294,20 @@ fn run_foreground(opts: MonitorOpts) -> Result<ExitCode> {
                 &redactor,
                 &mut queue,
                 &mut collector,
-            )? {
-                counters.recorded += 1;
+            ) {
+                Ok(true) => counters.recorded += 1,
+                Ok(false) => {}
+                Err(e) => {
+                    let msg = format!("event store failed: {e:#}");
+                    write_failed_status(&opts.state_dir, &msg)?;
+                    bail!("{msg}");
+                }
             }
         }
         let lost = collector.lost();
         if lost > last_lost {
             let delta = lost - last_lost;
-            queue.audit(
+            if let Err(e) = queue.audit(
                 "events.lost",
                 &serde_json::json!({
                     "lost_total": lost,
@@ -257,7 +315,11 @@ fn run_foreground(opts: MonitorOpts) -> Result<ExitCode> {
                     "reason": "ring buffer reserve failed; the traced process was not blocked",
                 })
                 .to_string(),
-            )?;
+            ) {
+                let msg = format!("event store failed: {e}");
+                write_failed_status(&opts.state_dir, &msg)?;
+                bail!("{msg}");
+            }
             counters.lost_audited += delta;
             last_lost = lost;
         }
@@ -282,7 +344,14 @@ fn run_foreground(opts: MonitorOpts) -> Result<ExitCode> {
                 "note": "Observation only. Not every file or network operation is collected.",
             }),
         )?;
-        thread::sleep(Duration::from_millis(15));
+        if let Some(deadline) = stop_deadline
+            && (batch_empty || Instant::now() >= deadline)
+        {
+            break;
+        }
+        if stop_deadline.is_none() {
+            thread::sleep(Duration::from_millis(15));
+        }
     }
 
     let lost = collector.lost();
@@ -423,9 +492,10 @@ fn handle_raw(
                     signer: None,
                 },
             );
+            let before = queue.stats().map(|s| s.events).unwrap_or(0);
             finish_event(&mut event, table, engine, redactor, queue)?;
             table.observe_exit(raw.tgid, start);
-            Ok(false)
+            Ok(recorded_after(queue, before))
         }
         KIND_FILE => {
             let kind = match raw.op {
@@ -625,6 +695,17 @@ fn seed_procs(procs: &mut HashMap<u32, LiveProc>) {
     }
 }
 
+fn write_failed_status(dir: &Path, error: &str) -> Result<()> {
+    write_status(
+        dir,
+        &serde_json::json!({
+            "running": false,
+            "error": error,
+            "note": "Monitoring stopped because of an error. This is not a healthy collector.",
+        }),
+    )
+}
+
 fn write_status(dir: &Path, value: &serde_json::Value) -> Result<()> {
     let path = dir.join("monitor.status.json");
     let tmp = dir.join("monitor.status.json.tmp");
@@ -634,7 +715,13 @@ fn write_status(dir: &Path, value: &serde_json::Value) -> Result<()> {
 }
 
 fn pid_alive(pid: &str) -> bool {
-    Path::new(&format!("/proc/{pid}")).exists()
+    let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) else {
+        return false;
+    };
+    // A zombie still has a /proc entry, but it is not a running collector.
+    !status
+        .lines()
+        .any(|line| line.starts_with("State:") && line.contains('Z'))
 }
 
 fn process_cpu_ms() -> u64 {
