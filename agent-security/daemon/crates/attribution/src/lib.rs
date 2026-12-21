@@ -313,6 +313,39 @@ impl ProcessTable {
         Some(a)
     }
 
+    /// Record a fork. The child inherits the parent's attribution until it execs a new image.
+    /// `child_start` must differ from any previous process that used the same pid.
+    pub fn observe_fork(
+        &mut self,
+        parent: &Actor,
+        child_pid: u32,
+        child_start: u64,
+    ) -> Attribution {
+        let parent_attr = self.attribute_actor(parent);
+        let inherited = if parent_attr.confidence.is_attributed() {
+            let mut chain = Vec::with_capacity(parent_attr.chain.len() + 1);
+            chain.push(child_pid);
+            chain.extend(
+                parent_attr
+                    .chain
+                    .iter()
+                    .copied()
+                    .filter(|&c| c != child_pid),
+            );
+            Attribution {
+                chain,
+                reason: Some("descendant of attributed process".into()),
+                ..parent_attr
+            }
+        } else if parent_attr.confidence == Confidence::Unknown {
+            Attribution::unknown()
+        } else {
+            Attribution::no_agent()
+        };
+        self.insert(child_pid, child_start, inherited.clone());
+        inherited
+    }
+
     pub fn observe_exit(&mut self, pid: u32, start_time: u64) {
         if let Some(entries) = self.procs.get_mut(&pid) {
             for e in entries
@@ -641,6 +674,22 @@ agents:
         assert_eq!(reused.confidence, Confidence::NoAgent);
         let a = t.attribute_actor(&actor(200, 100, 90, "/usr/bin/top"));
         assert_eq!(a.confidence, Confidence::NoAgent);
+    }
+
+    #[test]
+    fn fork_inherits_parent_until_exec() {
+        let mut t = seeded();
+        t.observe_exec(
+            &actor(100, 1, 10, "/bin/bash"),
+            &exec(200, 20, "/usr/bin/claude", &["claude"]),
+        );
+        let child = t.observe_fork(&actor(200, 100, 20, "/usr/bin/claude"), 300, 30);
+        assert_eq!(child.agent_id.as_deref(), Some("claude-code"));
+        assert_eq!(child.confidence, Confidence::Likely);
+        let user = t.observe_fork(&actor(100, 1, 10, "/bin/bash"), 301, 31);
+        assert_eq!(user.confidence, Confidence::NoAgent);
+        let gap = t.observe_fork(&actor(4242, 1, 9, "/usr/bin/curl"), 302, 32);
+        assert_eq!(gap.confidence, Confidence::Unknown);
     }
 
     #[test]

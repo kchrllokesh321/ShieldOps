@@ -366,6 +366,25 @@ impl Queue {
         })
     }
 
+    /// Append an operational record (monitor start/stop, event loss, capability gaps) to the
+    /// hash chain. The body must already be free of secrets.
+    pub fn audit(&mut self, record_type: &str, body: &str) -> Result<i64> {
+        let tx = self.conn.transaction()?;
+        let seq = append(&tx, record_type, body)?;
+        tx.commit()?;
+        Ok(seq)
+    }
+
+    /// Newest stored event bodies, newest first. Used by `monitor tail`.
+    pub fn recent_events(&self, limit: u64) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT body FROM events ORDER BY ts_ms DESC, id DESC LIMIT ?1")?;
+        let rows = stmt.query_map([limit as i64], |r| r.get(0))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
     /// Escape hatch for tamper tests and tooling; not used by the daemon.
     pub fn connection(&self) -> &Connection {
         &self.conn
@@ -534,6 +553,19 @@ rules:
         let report = q.verify_chain().expect("verify");
         assert!(report.ok, "{report:?}");
         assert_eq!(report.records, 3);
+    }
+
+    #[test]
+    fn loss_audit_record_stays_on_the_chain() {
+        let mut q = Queue::open_in_memory(QueueConfig::default()).expect("open");
+        q.audit(
+            "events.lost",
+            &serde_json::json!({"lost_total": 4, "lost_since_last": 4}).to_string(),
+        )
+        .expect("audit");
+        let report = q.verify_chain().expect("verify");
+        assert!(report.ok, "{report:?}");
+        assert_eq!(report.records, 1);
     }
 
     #[test]
