@@ -1,0 +1,115 @@
+# ShieldOps AI Agent Security
+
+A local security layer for AI agents (Claude Code, Codex CLI, Gemini CLI, Aider, Cursor's agent
+CLI and others) running on developer machines. It records what agents do to processes, files and
+the network, and, where the operating system allows, blocks what a policy forbids.
+
+This module is independent of the ShieldOps container scanner in the repository root. Nothing
+here changes how `shieldops scan` builds or runs.
+
+> **Status: Phase 1 of the roadmap in
+> [`docs/ai-agent-security/PHASE-0-AUDIT.md`](../docs/ai-agent-security/PHASE-0-AUDIT.md).**
+> The policy engine, attribution, redaction and the local queue are complete and tested, and
+> they run offline against recorded events. Live OS monitoring (Linux eBPF first) is Phase 2.
+> Nothing in this phase observes or blocks anything on your machine.
+
+## What works today
+
+- **Deterministic policy engine.** Policies are YAML/JSON bundles. Evaluation is a pure
+  function: no LLM, no network, no randomness. Observation is the default mode; enforcement must
+  be set explicitly. `deny` always outranks `allow`.
+- **Built-in self-protection.** Agents can never be allowed to modify the daemon's files, policy
+  or database, or read the device key. A policy cannot remove or override these rules.
+- **Attribution with explicit confidence.** Processes are matched against
+  [`policies/agent-catalog.yaml`](policies/agent-catalog.yaml) and their descendants inherit the
+  agent. Levels are `confirmed`, `likely`, `none` (ancestry fully seen, not an agent) and
+  `unknown` (ancestry gap). `unknown` is handled conservatively: it never gets `allow`
+  exceptions, and anything a `deny` rule would have caught is raised as an alert.
+- **Redaction before storage.** API keys (Anthropic, OpenAI, Groq, GitHub, Slack, AWS, Google),
+  JWTs, private keys, bearer headers, URL passwords, `--password`-style flags and `KEY=value`
+  secrets are replaced with `«redacted:<kind>:<hash prefix>»` before anything is stored or shown.
+- **Local SQLite queue with a hash-chained audit log.** Edits, deletions and reordering are
+  detected by `queue verify`. Policies are only accepted with a strictly higher version, so
+  rollbacks are rejected and audited.
+
+## Layout
+
+```text
+agent-security/
+├── daemon/                 Rust workspace (toolchain pinned in rust-toolchain.toml)
+│   ├── crates/events       normalized event model
+│   ├── crates/redact       secret redaction
+│   ├── crates/attribution  agent catalog + process tree
+│   ├── crates/policy       policy format, validation, engine, built-in rules
+│   ├── crates/queue        SQLite queue + audit chain
+│   ├── crates/platform     platform adapter trait + replay adapter
+│   ├── crates/agentctl     the shieldops-agent CLI
+│   ├── fuzz/               cargo-fuzz targets (nightly)
+│   └── deny.toml           cargo-deny policy
+└── policies/
+    ├── agent-catalog.yaml  known agents (also built into the CLI)
+    ├── schema/             JSON Schema for policy bundles
+    ├── examples/           observe-default, protect-secrets, egress-allowlist
+    └── samples/            recorded sessions for offline evaluation
+```
+
+## Run it locally
+
+Requires Rust via [rustup](https://rustup.rs); the pinned toolchain installs automatically.
+
+```bash
+cd agent-security/daemon
+cargo build -p agentctl
+alias shieldops-agent=./target/debug/shieldops-agent
+
+# Check a policy
+shieldops-agent policy validate ../policies/examples/protect-secrets.yaml
+
+# Evaluate it against a recorded agent session
+shieldops-agent policy evaluate \
+  --policy ../policies/examples/protect-secrets.yaml \
+  --events ../policies/samples/claude-session.jsonl \
+  --target-os linux
+
+# Dry-run an enforcing policy, record into a local queue, then verify the audit chain
+shieldops-agent policy evaluate --policy ../policies/examples/protect-secrets.yaml \
+  --events ../policies/samples/claude-session.jsonl --mode observe --db /tmp/agent-queue.db
+shieldops-agent queue verify --db /tmp/agent-queue.db
+
+# Use in CI: exit status 3 if anything would be denied
+shieldops-agent policy evaluate --policy my-policy.yaml --events recorded.jsonl \
+  --fail-on denied,would-deny
+
+# Try the redactor
+echo 'curl -H "Authorization: Bearer abcdefgh12345678" https://u:pw@host/' | shieldops-agent redact
+```
+
+Exit codes: `0` success, `2` usage or input error, `3` a `--fail-on` outcome occurred,
+`4` audit-chain verification failed.
+
+The policy format is documented in
+[`docs/ai-agent-security/policy-language.md`](../docs/ai-agent-security/policy-language.md).
+
+## Tests
+
+```bash
+cd agent-security/daemon
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo deny check                     # needs cargo-deny
+
+# Fuzzing (nightly + cargo-fuzz)
+cd fuzz && cargo +nightly fuzz run policy_parse -- -max_total_time=60
+```
+
+CI runs these on Linux, Windows and macOS (`.github/workflows/agent-security-daemon.yml`), and a
+separate job confirms the existing container scanner still builds and scans
+(`.github/workflows/scanner-smoke.yml`).
+
+## What this does not do
+
+- It does not see or stop actions AI services perform in the cloud; only this device's
+  processes, files and connections.
+- In this phase it observes nothing live; it evaluates recorded events.
+- It never executes commands found in events, policies or model output.

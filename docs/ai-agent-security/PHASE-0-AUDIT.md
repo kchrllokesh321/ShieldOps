@@ -1,6 +1,9 @@
 # ShieldOps AI Agent Security — Phase 0 Repository Audit and Architecture
 
-Status: **Proposal — awaiting approval. Nothing in this document has been implemented.**
+Status: **Approved.** Decisions: FastAPI backend, purpose-built policy matcher, Linux first.
+Phase 1 (Rust core, no OS hooks) is implemented in `agent-security/`; see its README.
+Findings F1–F2 (hard-coded keys) were removed from `Dockerfile` and `.gitignore` in a separate
+commit; the keys still have to be revoked at the providers because they remain in git history.
 
 Scope of Phase 0: read-only inspection of the existing repository plus a design for a new,
 independent AI Agent Security module. No existing file was modified, no dependency was installed.
@@ -111,9 +114,7 @@ ShieldOps/
 ├── docs/
 │   └── ai-agent-security/
 │       ├── PHASE-0-AUDIT.md            this document
-│       ├── threat-model.md             expanded from §8 in Phase 1
-│       ├── policy-language.md
-│       └── platform-support-matrix.md
+│       └── policy-language.md          policy format reference (threat model and platform matrix stay in §7–§8 here)
 └── agent-security/
     ├── README.md
     ├── .gitignore                       target/, node_modules/, *.db, .env
@@ -245,11 +246,16 @@ Confidence levels and conservative handling:
 |---|---|---|
 | `confirmed` | launched via launcher, or signed binary matching the catalog | agent's assigned policy |
 | `likely` | name/argv/ancestry match without signature | agent's assigned policy (same as confirmed for deny rules; never eligible for allow-list exceptions that require `confirmed`) |
-| `unknown` | no match | **never treated as trusted**. Recorded. In enforcement mode, rules marked `applies_to_unknown: true` (default for protected-secret and self-protection rules) apply to it; ordinary agent rules do not, to avoid breaking the rest of the OS |
-| `lost` | ancestry gap (daemon started after the process, missed events) | treated as `unknown`; flagged for review |
+| `none` | full ancestry observed, no agent in it (an ordinary user or system process) | agent rules do not apply; not recorded |
+| `unknown` | ancestry gap (daemon started after the process, missed events) | **never treated as trusted**: never receives `allow` exceptions; `applies_to_unknown: true` rules apply; when a `deny` rule would have matched had it been an agent, the decision is raised to at least `alerted` and recorded for review. Blocking unknown processes is opt-in per rule so tools started before the daemon are not broken |
+
+*Phase 1 note:* the original draft had separate `unknown` (no match) and `lost` (gap) levels.
+Implementation showed that treating every unmatched process conservatively would alert on
+ordinary user activity (e.g. the user's own `ssh` reading `~/.ssh`), so a fully observed
+non-agent process is now `none`, and `unknown` is reserved for real attribution gaps.
 
 Discovery also runs periodically (process snapshot) so agents already running when the daemon
-starts are found and marked `lost`/`likely` rather than silently ignored.
+starts are found and marked `unknown`/`likely` rather than silently ignored.
 
 ### 4.3 Platform adapters (`crates/platform*`)
 
@@ -438,7 +444,7 @@ devices              (id uuid pk, org_id fk, group_id fk, hostname, os enum('win
 agents               (id uuid pk, org_id fk null (null = built-in catalog), slug, display_name, vendor,
                       match_rules jsonb, created_at)
 agent_instances      (id uuid pk, device_id fk, agent_id fk null, exe_path, exe_sha256, signer,
-                      confidence enum('confirmed','likely','unknown','lost'), first_seen_at, last_seen_at)
+                      confidence enum('confirmed','likely','none','unknown'), first_seen_at, last_seen_at)
 policies             (id uuid pk, org_id fk, name, description, created_by fk, created_at, archived_at)
 policy_versions      (id uuid pk, policy_id fk, version int, body jsonb, body_sha256, signature bytea,
                       signing_key_id, created_by fk, created_at, published_at)     -- immutable once published
@@ -689,7 +695,7 @@ Phase 1:
 `agent-security/daemon/crates/{events,policy,redact,queue,attribution,platform,agentctl}/Cargo.toml` and `src/lib.rs` / `src/main.rs`,
 `agent-security/daemon/tests/fuzz/…`,
 `agent-security/policies/schema/policy.schema.json`, `agent-security/policies/examples/*.yaml`, `agent-security/policies/agent-catalog.yaml`,
-`docs/ai-agent-security/{threat-model,policy-language,platform-support-matrix}.md`,
+`docs/ai-agent-security/policy-language.md`,
 `.github/workflows/agent-security-daemon.yml`, `.github/workflows/scanner-smoke.yml`,
 `.dockerignore` (excludes `agent-security/` and `docs/` from the scanner build context; changes no existing file).
 
