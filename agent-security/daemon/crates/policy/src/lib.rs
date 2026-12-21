@@ -11,8 +11,8 @@ pub mod paths;
 
 pub use builtin::protected_paths;
 pub use bundle::{
-    Effect, MinConfidence, Mode, Objects, PolicyBundle, PolicyError, PortRange, Rule, Subjects,
-    BUILTIN_PREFIX, POLICY_SCHEMA_VERSION,
+    BUILTIN_PREFIX, Effect, MinConfidence, Mode, Objects, POLICY_SCHEMA_VERSION, PolicyBundle,
+    PolicyError, PortRange, Rule, Subjects,
 };
 pub use engine::{Decision, Engine, Outcome, Verdict};
 pub use paths::TargetOs;

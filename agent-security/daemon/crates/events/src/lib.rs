@@ -81,7 +81,10 @@ impl EventKind {
     }
 
     pub fn is_network(self) -> bool {
-        matches!(self, EventKind::NetConnect | EventKind::NetListen | EventKind::NetDns)
+        matches!(
+            self,
+            EventKind::NetConnect | EventKind::NetListen | EventKind::NetDns
+        )
     }
 
     /// Operations that change state. Used to decide which events must never be evicted.
@@ -103,7 +106,9 @@ impl fmt::Display for EventKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default,
+)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Severity {
     #[default]
@@ -212,7 +217,9 @@ pub enum Protocol {
 }
 
 /// How sure the daemon is that an AI agent caused an event.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Confidence {
     /// Ancestry is fully observed and contains no agent: an ordinary user or system process.
@@ -414,10 +421,18 @@ mod tests {
                "object":{"type":"file","path":"/tmp/x"}}"#,
         )
         .expect("valid");
-        e.actor.argv = (0..200).map(|i| format!("{i}{}", "é".repeat(400))).collect();
+        e.actor.argv = (0..200)
+            .map(|i| format!("{i}{}", "é".repeat(400)))
+            .collect();
         e.truncate();
         assert_eq!(e.actor.argv.len(), MAX_ARGV);
-        assert!(e.actor.argv.last().expect("last").contains("more args truncated"));
+        assert!(
+            e.actor
+                .argv
+                .last()
+                .expect("last")
+                .contains("more args truncated")
+        );
         assert!(e.actor.argv[0].len() <= MAX_ARG_LEN + '…'.len_utf8());
     }
 

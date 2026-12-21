@@ -116,17 +116,29 @@ impl Catalog {
         let mut seen = std::collections::HashSet::new();
         for a in &self.agents {
             if a.id.is_empty() || !a.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-                return Err(CatalogError::Invalid(a.id.clone(), "id must be [A-Za-z0-9-]+"));
+                return Err(CatalogError::Invalid(
+                    a.id.clone(),
+                    "id must be [A-Za-z0-9-]+",
+                ));
             }
             if !seen.insert(a.id.as_str()) {
                 return Err(CatalogError::Duplicate(a.id.clone()));
             }
             if a.matchers.is_empty() && a.sha256.is_empty() {
-                return Err(CatalogError::Invalid(a.id.clone(), "needs at least one matcher or sha256"));
+                return Err(CatalogError::Invalid(
+                    a.id.clone(),
+                    "needs at least one matcher or sha256",
+                ));
             }
             for m in &a.matchers {
-                if m.exe_names.is_empty() && m.path_contains.is_empty() && m.argv_contains.is_empty() {
-                    return Err(CatalogError::Invalid(a.id.clone(), "empty matcher matches everything"));
+                if m.exe_names.is_empty()
+                    && m.path_contains.is_empty()
+                    && m.argv_contains.is_empty()
+                {
+                    return Err(CatalogError::Invalid(
+                        a.id.clone(),
+                        "empty matcher matches everything",
+                    ));
                 }
             }
         }
@@ -138,17 +150,25 @@ impl Catalog {
     /// agents before generic ones.
     pub fn identify(&self, facts: ProcFacts<'_>) -> Option<Attribution> {
         for agent in &self.agents {
-            if let Some(sha) = facts.sha256 {
-                if agent.sha256.iter().any(|h| h.eq_ignore_ascii_case(sha)) {
-                    return Some(attr(&agent.id, Confidence::Confirmed, "sha256 matched catalog"));
-                }
+            if let Some(sha) = facts.sha256
+                && agent.sha256.iter().any(|h| h.eq_ignore_ascii_case(sha))
+            {
+                return Some(attr(
+                    &agent.id,
+                    Confidence::Confirmed,
+                    "sha256 matched catalog",
+                ));
             }
             if agent.matchers.iter().any(|m| m.matches(facts)) {
                 let signed = facts
                     .signer
                     .is_some_and(|s| agent.signers.iter().any(|known| known == s));
                 return Some(if signed {
-                    attr(&agent.id, Confidence::Confirmed, "signer and name matched catalog")
+                    attr(
+                        &agent.id,
+                        Confidence::Confirmed,
+                        "signer and name matched catalog",
+                    )
                 } else {
                     attr(&agent.id, Confidence::Likely, "name/argv matched catalog")
                 });
@@ -243,7 +263,8 @@ impl ProcessTable {
     /// Record that the ShieldOps launcher started `agent_id` as this process. Must be called
     /// before the process's exec event is observed.
     pub fn register_launched(&mut self, pid: u32, start_time: u64, agent_id: &str) {
-        self.launched.insert((pid, start_time), agent_id.to_string());
+        self.launched
+            .insert((pid, start_time), agent_id.to_string());
     }
 
     /// Seed the table from a process listing taken at daemon start-up. Parents are resolved
@@ -294,19 +315,22 @@ impl ProcessTable {
 
     pub fn observe_exit(&mut self, pid: u32, start_time: u64) {
         if let Some(entries) = self.procs.get_mut(&pid) {
-            for e in entries.iter_mut().filter(|e| e.start_time == start_time || start_time == 0) {
+            for e in entries
+                .iter_mut()
+                .filter(|e| e.start_time == start_time || start_time == 0)
+            {
                 e.exited = true;
             }
         }
         self.launched.remove(&(pid, start_time));
         self.exited.push_back((pid, start_time));
         while self.exited.len() > EXITED_RETENTION {
-            if let Some((p, st)) = self.exited.pop_front() {
-                if let Some(entries) = self.procs.get_mut(&p) {
-                    entries.retain(|e| !(e.exited && (e.start_time == st || st == 0)));
-                    if entries.is_empty() {
-                        self.procs.remove(&p);
-                    }
+            if let Some((p, st)) = self.exited.pop_front()
+                && let Some(entries) = self.procs.get_mut(&p)
+            {
+                entries.retain(|e| !(e.exited && (e.start_time == st || st == 0)));
+                if entries.is_empty() {
+                    self.procs.remove(&p);
                 }
             }
         }
@@ -322,6 +346,11 @@ impl ProcessTable {
             a.chain = vec![actor.pid];
             return a;
         }
+        // init has no ancestry to miss. A missing ppid deserializes as 0, so ppid alone is
+        // not trusted here.
+        if actor.pid == 1 {
+            return Attribution::no_agent();
+        }
         Attribution::unknown()
     }
 
@@ -333,7 +362,11 @@ impl ProcessTable {
         parent: Option<Attribution>,
     ) -> Attribution {
         if let Some(agent) = self.launched.get(&(pid, start_time)) {
-            let mut a = attr(agent, Confidence::Confirmed, "started by shieldops launcher");
+            let mut a = attr(
+                agent,
+                Confidence::Confirmed,
+                "started by shieldops launcher",
+            );
             a.chain = vec![pid];
             return a;
         }
@@ -362,12 +395,16 @@ impl ProcessTable {
     fn lookup(&self, pid: u32, start_time: Option<u64>) -> Option<Attribution> {
         let entries = self.procs.get(&pid)?;
         let found = match start_time {
-            Some(st) => entries
+            Some(st) => entries.iter().rfind(|e| e.start_time == st).or_else(|| {
+                entries
+                    .iter()
+                    .filter(|e| e.start_time <= st && !e.exited)
+                    .max_by_key(|e| e.start_time)
+            }),
+            None => entries
                 .iter()
-                .filter(|e| e.start_time == st)
-                .next_back()
-                .or_else(|| entries.iter().filter(|e| e.start_time <= st && !e.exited).max_by_key(|e| e.start_time)),
-            None => entries.iter().filter(|e| !e.exited).max_by_key(|e| e.start_time),
+                .filter(|e| !e.exited)
+                .max_by_key(|e| e.start_time),
         };
         found.map(|e| e.attribution.clone())
     }
@@ -438,8 +475,24 @@ agents:
     fn seeded() -> ProcessTable {
         let mut t = table();
         t.seed(vec![
-            ProcInfo { pid: 1, ppid: 0, start_time: 1, exe: "/sbin/init".into(), argv: vec![], sha256: None, signer: None },
-            ProcInfo { pid: 100, ppid: 1, start_time: 10, exe: "/bin/bash".into(), argv: vec![], sha256: None, signer: None },
+            ProcInfo {
+                pid: 1,
+                ppid: 0,
+                start_time: 1,
+                exe: "/sbin/init".into(),
+                argv: vec![],
+                sha256: None,
+                signer: None,
+            },
+            ProcInfo {
+                pid: 100,
+                ppid: 1,
+                start_time: 10,
+                exe: "/bin/bash".into(),
+                argv: vec![],
+                sha256: None,
+                signer: None,
+            },
         ]);
         t
     }
@@ -447,38 +500,71 @@ agents:
     #[test]
     fn catalog_identifies_by_argv_and_name() {
         let c = Catalog::from_yaml(CATALOG).expect("catalog");
-        let argv = vec!["node".to_string(), "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js".into()];
+        let argv = vec![
+            "node".to_string(),
+            "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js".into(),
+        ];
         let a = c
-            .identify(ProcFacts { exe: "/usr/bin/node", argv: &argv, sha256: None, signer: None })
+            .identify(ProcFacts {
+                exe: "/usr/bin/node",
+                argv: &argv,
+                sha256: None,
+                signer: None,
+            })
             .expect("match");
         assert_eq!(a.agent_id.as_deref(), Some("claude-code"));
         assert_eq!(a.confidence, Confidence::Likely);
         let plain = vec!["node".to_string(), "server.js".into()];
-        assert!(c.identify(ProcFacts { exe: "/usr/bin/node", argv: &plain, sha256: None, signer: None }).is_none());
+        assert!(
+            c.identify(ProcFacts {
+                exe: "/usr/bin/node",
+                argv: &plain,
+                sha256: None,
+                signer: None
+            })
+            .is_none()
+        );
     }
 
     #[test]
     fn signer_upgrades_to_confirmed_but_signer_alone_does_not_match() {
         let c = Catalog::from_yaml(CATALOG).expect("catalog");
         let a = c
-            .identify(ProcFacts { exe: "C:\\Tools\\claude.exe", argv: &[], sha256: None, signer: Some("Anthropic PBC") })
+            .identify(ProcFacts {
+                exe: "C:\\Tools\\claude.exe",
+                argv: &[],
+                sha256: None,
+                signer: Some("Anthropic PBC"),
+            })
             .expect("match");
         assert_eq!(a.confidence, Confidence::Confirmed);
-        assert!(c
-            .identify(ProcFacts { exe: "/usr/bin/other", argv: &[], sha256: None, signer: Some("Anthropic PBC") })
-            .is_none());
+        assert!(
+            c.identify(ProcFacts {
+                exe: "/usr/bin/other",
+                argv: &[],
+                sha256: None,
+                signer: Some("Anthropic PBC")
+            })
+            .is_none()
+        );
     }
 
     #[test]
     fn descendants_inherit_attribution() {
         let mut t = seeded();
         let a = t
-            .observe_exec(&actor(100, 1, 10, "/bin/bash"), &exec(200, 20, "/usr/bin/claude", &["claude"]))
+            .observe_exec(
+                &actor(100, 1, 10, "/bin/bash"),
+                &exec(200, 20, "/usr/bin/claude", &["claude"]),
+            )
             .expect("exec");
         assert_eq!(a.agent_id.as_deref(), Some("claude-code"));
 
         let sh = t
-            .observe_exec(&actor(200, 100, 20, "/usr/bin/claude"), &exec(300, 30, "/bin/sh", &["sh", "-c", "cat ~/.ssh/id_rsa"]))
+            .observe_exec(
+                &actor(200, 100, 20, "/usr/bin/claude"),
+                &exec(300, 30, "/bin/sh", &["sh", "-c", "cat ~/.ssh/id_rsa"]),
+            )
             .expect("exec");
         assert_eq!(sh.agent_id.as_deref(), Some("claude-code"));
         assert_eq!(sh.confidence, Confidence::Likely);
@@ -491,9 +577,15 @@ agents:
     #[test]
     fn exec_in_place_keeps_attribution() {
         let mut t = seeded();
-        t.observe_exec(&actor(100, 1, 10, "/bin/bash"), &exec(200, 20, "/usr/bin/claude", &[]));
+        t.observe_exec(
+            &actor(100, 1, 10, "/bin/bash"),
+            &exec(200, 20, "/usr/bin/claude", &[]),
+        );
         let a = t
-            .observe_exec(&actor(200, 100, 20, "/usr/bin/claude"), &exec(200, 20, "/usr/bin/git", &["git", "push"]))
+            .observe_exec(
+                &actor(200, 100, 20, "/usr/bin/claude"),
+                &exec(200, 20, "/usr/bin/git", &["git", "push"]),
+            )
             .expect("exec");
         assert_eq!(a.agent_id.as_deref(), Some("claude-code"));
     }
@@ -502,7 +594,10 @@ agents:
     fn user_shell_is_not_an_agent() {
         let mut t = seeded();
         let a = t
-            .observe_exec(&actor(100, 1, 10, "/bin/bash"), &exec(201, 21, "/usr/bin/vim", &["vim"]))
+            .observe_exec(
+                &actor(100, 1, 10, "/bin/bash"),
+                &exec(201, 21, "/usr/bin/vim", &["vim"]),
+            )
             .expect("exec");
         assert_eq!(a.confidence, Confidence::NoAgent);
         assert!(a.agent_id.is_none());
@@ -520,7 +615,10 @@ agents:
         let mut t = seeded();
         t.register_launched(500, 50, "aider");
         let a = t
-            .observe_exec(&actor(100, 1, 10, "/bin/bash"), &exec(500, 50, "/usr/bin/python3", &["python3", "app.py"]))
+            .observe_exec(
+                &actor(100, 1, 10, "/bin/bash"),
+                &exec(500, 50, "/usr/bin/python3", &["python3", "app.py"]),
+            )
             .expect("exec");
         assert_eq!(a.agent_id.as_deref(), Some("aider"));
         assert_eq!(a.confidence, Confidence::Confirmed);
@@ -529,10 +627,16 @@ agents:
     #[test]
     fn pid_reuse_does_not_transfer_attribution() {
         let mut t = seeded();
-        t.observe_exec(&actor(100, 1, 10, "/bin/bash"), &exec(200, 20, "/usr/bin/claude", &[]));
+        t.observe_exec(
+            &actor(100, 1, 10, "/bin/bash"),
+            &exec(200, 20, "/usr/bin/claude", &[]),
+        );
         t.observe_exit(200, 20);
         let reused = t
-            .observe_exec(&actor(100, 1, 10, "/bin/bash"), &exec(200, 90, "/usr/bin/top", &["top"]))
+            .observe_exec(
+                &actor(100, 1, 10, "/bin/bash"),
+                &exec(200, 90, "/usr/bin/top", &["top"]),
+            )
             .expect("exec");
         assert_eq!(reused.confidence, Confidence::NoAgent);
         let a = t.attribute_actor(&actor(200, 100, 90, "/usr/bin/top"));
@@ -542,6 +646,9 @@ agents:
     #[test]
     fn rejects_catch_all_matcher() {
         let bad = "schema_version: 1\nagents:\n  - id: x\n    name: X\n    match:\n      - {}\n";
-        assert!(matches!(Catalog::from_yaml(bad), Err(CatalogError::Invalid(..))));
+        assert!(matches!(
+            Catalog::from_yaml(bad),
+            Err(CatalogError::Invalid(..))
+        ));
     }
 }

@@ -14,6 +14,7 @@ dependencies = [
  "policy",
  "queue",
  "redact",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

@@ -4,8 +4,11 @@
 //! no randomness, no model inference. The same inputs always give the same [`Decision`].
 
 use crate::builtin;
-use crate::bundle::{Effect, MinConfidence, Mode, Objects, PolicyBundle, PolicyError, PortRange, Rule, BUILTIN_PREFIX};
-use crate::paths::{build_globset, normalize, TargetOs};
+use crate::bundle::{
+    BUILTIN_PREFIX, Effect, MinConfidence, Mode, Objects, PolicyBundle, PolicyError, PortRange,
+    Rule,
+};
+use crate::paths::{TargetOs, build_globset, normalize};
 use events::{Attribution, Confidence, Event, Object, Severity};
 use globset::GlobSet;
 use ipnet::IpNet;
@@ -68,7 +71,9 @@ impl Decision {
     /// Whether the decision is worth persisting. Unattributed, unmatched activity is not
     /// recorded, which keeps collection scoped to AI agents and protected resources.
     pub fn should_record(&self) -> bool {
-        self.outcome != Outcome::Allowed || self.rule_id.is_some() || self.confidence.is_attributed()
+        self.outcome != Outcome::Allowed
+            || self.rule_id.is_some()
+            || self.confidence.is_attributed()
     }
 }
 
@@ -144,7 +149,11 @@ impl Engine {
     }
 
     pub fn builtin_rule_ids(&self) -> Vec<&str> {
-        self.rules.iter().filter(|r| r.builtin).map(|r| r.rule.id.as_str()).collect()
+        self.rules
+            .iter()
+            .filter(|r| r.builtin)
+            .map(|r| r.rule.id.as_str())
+            .collect()
     }
 
     /// Evaluate one event.
@@ -182,8 +191,16 @@ impl Engine {
         match best.map(|(_, cr)| cr) {
             Some(cr) if cr.rule.effect == Effect::Deny => {
                 let enforce = self.mode == Mode::Enforce && !cr.rule.observe_only;
-                d.outcome = if enforce { Outcome::Denied } else { Outcome::WouldDeny };
-                d.verdict = if enforce { Verdict::Deny } else { Verdict::Allow };
+                d.outcome = if enforce {
+                    Outcome::Denied
+                } else {
+                    Outcome::WouldDeny
+                };
+                d.verdict = if enforce {
+                    Verdict::Deny
+                } else {
+                    Verdict::Allow
+                };
                 self.apply_rule(&mut d, cr);
                 d.reason = if enforce {
                     format!("denied by rule {}", cr.rule.id)
@@ -207,17 +224,17 @@ impl Engine {
             }
         }
 
-        if let Some(shadow) = shadow_deny {
-            if matches!(d.outcome, Outcome::Allowed | Outcome::Audited) {
-                d.outcome = Outcome::Alerted;
-                d.rule_id = Some(shadow.rule.id.clone());
-                d.effect = Some(Effect::Alert);
-                d.severity = shadow.rule.severity.max(Severity::Medium);
-                d.reason = format!(
-                    "{} attribution matched deny rule {} for agents; not enforced, flagged for review",
-                    attribution.confidence, shadow.rule.id
-                );
-            }
+        if let Some(shadow) = shadow_deny
+            && matches!(d.outcome, Outcome::Allowed | Outcome::Audited)
+        {
+            d.outcome = Outcome::Alerted;
+            d.rule_id = Some(shadow.rule.id.clone());
+            d.effect = Some(Effect::Alert);
+            d.severity = shadow.rule.severity.max(Severity::Medium);
+            d.reason = format!(
+                "{} attribution matched deny rule {} for agents; not enforced, flagged for review",
+                attribution.confidence, shadow.rule.id
+            );
         }
         d
     }
@@ -247,7 +264,8 @@ impl Engine {
     }
 
     fn object_matches(&self, cr: &CompiledRule, event: &Event) -> bool {
-        self.objects_match(&cr.objects, event, true) && !self.objects_match(&cr.except, event, false)
+        self.objects_match(&cr.objects, event, true)
+            && !self.objects_match(&cr.except, event, false)
     }
 
     /// `when_empty` is what an empty object set means: "any object" for `objects`,
@@ -274,12 +292,16 @@ impl Engine {
                     return when_empty;
                 }
                 let dest_ok = !has_dest
-                    || hostname.as_deref().is_some_and(|h| o.hosts.iter().any(|p| p.matches(h)))
+                    || hostname
+                        .as_deref()
+                        .is_some_and(|h| o.hosts.iter().any(|p| p.matches(h)))
                     || ip.is_some_and(|ip| o.cidrs.iter().any(|c| c.contains(&ip)));
                 let port_ok = o.ports.is_empty() || o.ports.iter().any(|r| r.contains(*port));
                 dest_ok && port_ok
             }
-            Object::Process { exe, exe_sha256, .. } => {
+            Object::Process {
+                exe, exe_sha256, ..
+            } => {
                 if o.executables.is_none() && o.exe_sha256.is_empty() {
                     return when_empty;
                 }
@@ -315,9 +337,9 @@ fn subject_matches(rule: &Rule, a: &Attribution) -> bool {
         MinConfidence::Confirmed => a.confidence == Confidence::Confirmed,
     };
     confident
-        && a.agent_id.as_deref().is_some_and(|id| {
-            rule.subjects.agents.iter().any(|s| s == "*" || s == id)
-        })
+        && a.agent_id
+            .as_deref()
+            .is_some_and(|id| rule.subjects.agents.iter().any(|s| s == "*" || s == id))
 }
 
 impl HostPattern {

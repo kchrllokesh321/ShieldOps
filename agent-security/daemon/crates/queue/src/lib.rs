@@ -10,7 +10,7 @@
 use chrono::Utc;
 use events::Event;
 use policy::{Decision, Outcome, PolicyBundle};
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -42,7 +42,9 @@ pub struct QueueConfig {
 
 impl Default for QueueConfig {
     fn default() -> Self {
-        QueueConfig { max_events: 500_000 }
+        QueueConfig {
+            max_events: 500_000,
+        }
     }
 }
 
@@ -201,20 +203,20 @@ impl Queue {
             )
             .optional()?;
         let sha = bundle.sha256();
-        if let Some((cur_id, cur_ver)) = &current {
-            if bundle.version as i64 <= *cur_ver {
-                let reason = format!(
-                    "version {} of {} is not newer than active {} version {}",
-                    bundle.version, bundle.policy_id, cur_id, cur_ver
-                );
-                let body = serde_json::json!({
-                    "policy_id": bundle.policy_id, "version": bundle.version,
-                    "sha256": sha, "reason": reason,
-                });
-                append(&tx, "policy.rejected", &body.to_string())?;
-                tx.commit()?;
-                return Err(QueueError::PolicyRejected(reason));
-            }
+        if let Some((cur_id, cur_ver)) = &current
+            && bundle.version as i64 <= *cur_ver
+        {
+            let reason = format!(
+                "version {} of {} is not newer than active {} version {}",
+                bundle.version, bundle.policy_id, cur_id, cur_ver
+            );
+            let body = serde_json::json!({
+                "policy_id": bundle.policy_id, "version": bundle.version,
+                "sha256": sha, "reason": reason,
+            });
+            append(&tx, "policy.rejected", &body.to_string())?;
+            tx.commit()?;
+            return Err(QueueError::PolicyRejected(reason));
         }
         tx.execute(
             "INSERT OR REPLACE INTO policy_cache (slot, policy_id, version, sha256, body, received_at)
@@ -240,7 +242,11 @@ impl Queue {
     pub fn active_policy(&self) -> Result<Option<PolicyBundle>> {
         let body: Option<String> = self
             .conn
-            .query_row("SELECT body FROM policy_cache WHERE slot = 'active'", [], |r| r.get(0))
+            .query_row(
+                "SELECT body FROM policy_cache WHERE slot = 'active'",
+                [],
+                |r| r.get(0),
+            )
             .optional()?;
         match body {
             None => Ok(None),
@@ -257,7 +263,11 @@ impl Queue {
         };
         let dropped: Option<String> = self
             .conn
-            .query_row("SELECT value FROM kv WHERE key = 'events_dropped'", [], |r| r.get(0))
+            .query_row(
+                "SELECT value FROM kv WHERE key = 'events_dropped'",
+                [],
+                |r| r.get(0),
+            )
             .optional()?;
         let active = self
             .conn
@@ -278,9 +288,9 @@ impl Queue {
 
     /// Recompute the whole chain and cross-check every stored decision against it.
     pub fn verify_chain(&self) -> Result<ChainReport> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT seq, record_type, body, prev_hash, record_hash FROM audit_chain ORDER BY seq")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT seq, record_type, body, prev_hash, record_hash FROM audit_chain ORDER BY seq",
+        )?;
         let mut rows = stmt.query([])?;
         let mut prev = GENESIS.to_vec();
         let mut expected_seq = 1i64;
@@ -300,14 +310,29 @@ impl Queue {
             let stored_hash: Vec<u8> = row.get(4)?;
             records += 1;
             if seq != expected_seq {
-                return Ok(fail(expected_seq, format!("missing record(s): expected seq {expected_seq}, found {seq}"), &prev, records));
+                return Ok(fail(
+                    expected_seq,
+                    format!("missing record(s): expected seq {expected_seq}, found {seq}"),
+                    &prev,
+                    records,
+                ));
             }
             if stored_prev != prev {
-                return Ok(fail(seq, "prev_hash does not link to previous record".into(), &prev, records));
+                return Ok(fail(
+                    seq,
+                    "prev_hash does not link to previous record".into(),
+                    &prev,
+                    records,
+                ));
             }
             let h = chain_hash(&prev, seq, &rtype, &body);
             if h.as_slice() != stored_hash.as_slice() {
-                return Ok(fail(seq, "record contents do not match record_hash".into(), &prev, records));
+                return Ok(fail(
+                    seq,
+                    "record contents do not match record_hash".into(),
+                    &prev,
+                    records,
+                ));
             }
             prev = h.to_vec();
             expected_seq += 1;
@@ -324,7 +349,12 @@ impl Queue {
             let decision: String = row.get(1)?;
             let chained: Option<String> = row.get(2)?;
             if chained.as_deref() != Some(decision.as_str()) {
-                return Ok(fail(seq, "decision row differs from its audit-chain record".into(), &prev, records));
+                return Ok(fail(
+                    seq,
+                    "decision row differs from its audit-chain record".into(),
+                    &prev,
+                    records,
+                ));
             }
         }
         Ok(ChainReport {
@@ -389,7 +419,8 @@ fn evict(tx: &Transaction<'_>, cap: u64) -> Result<()> {
         return Ok(());
     }
     let ids: Vec<String> = {
-        let mut stmt = tx.prepare("SELECT id FROM events WHERE priority = 0 ORDER BY ts, id LIMIT ?1")?;
+        let mut stmt =
+            tx.prepare("SELECT id FROM events WHERE priority = 0 ORDER BY ts, id LIMIT ?1")?;
         stmt.query_map([excess], |r| r.get(0))?
             .collect::<std::result::Result<_, _>>()?
     };
@@ -406,7 +437,11 @@ fn evict(tx: &Transaction<'_>, cap: u64) -> Result<()> {
          ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + ?1",
         [n],
     )?;
-    append(tx, "events.evicted", &serde_json::json!({ "count": n, "reason": "queue cap" }).to_string())?;
+    append(
+        tx,
+        "events.evicted",
+        &serde_json::json!({ "count": n, "reason": "queue cap" }).to_string(),
+    )?;
     Ok(())
 }
 
@@ -454,9 +489,20 @@ rules:
             device_id: None,
             ts: Utc::now(),
             kind,
-            actor: Actor { pid: 1, exe: "/bin/sh".into(), ..Default::default() },
-            object: Object::File { path: path.into(), target_path: None },
-            attribution: Some(Attribution { agent_id: Some("claude-code".into()), confidence: Confidence::Likely, ..Default::default() }),
+            actor: Actor {
+                pid: 1,
+                exe: "/bin/sh".into(),
+                ..Default::default()
+            },
+            object: Object::File {
+                path: path.into(),
+                target_path: None,
+            },
+            attribution: Some(Attribution {
+                agent_id: Some("claude-code".into()),
+                confidence: Confidence::Likely,
+                ..Default::default()
+            }),
             source: Source::Replay,
         }
     }
@@ -497,7 +543,10 @@ rules:
         let event = ev(EventKind::FileRead, "/home/a/.ssh/id_rsa");
         q.record(&event, Some(&decide(&e, &event))).expect("record");
         q.connection()
-            .execute("UPDATE audit_chain SET body = replace(body, 'denied', 'allowed')", [])
+            .execute(
+                "UPDATE audit_chain SET body = replace(body, 'denied', 'allowed')",
+                [],
+            )
             .expect("tamper");
         let report = q.verify_chain().expect("verify");
         assert!(!report.ok);
@@ -511,7 +560,10 @@ rules:
         let event = ev(EventKind::FileRead, "/home/a/.ssh/id_rsa");
         q.record(&event, Some(&decide(&e, &event))).expect("record");
         q.connection()
-            .execute("UPDATE decisions SET body = replace(body, 'denied', 'allowed')", [])
+            .execute(
+                "UPDATE decisions SET body = replace(body, 'denied', 'allowed')",
+                [],
+            )
             .expect("tamper");
         assert!(!q.verify_chain().expect("verify").ok);
     }
@@ -522,7 +574,9 @@ rules:
         q.accept_policy(&bundle(1)).expect("v1");
         q.accept_policy(&bundle(2)).expect("v2");
         q.accept_policy(&bundle(3)).expect("v3");
-        q.connection().execute("DELETE FROM audit_chain WHERE seq = 2", []).expect("tamper");
+        q.connection()
+            .execute("DELETE FROM audit_chain WHERE seq = 2", [])
+            .expect("tamper");
         let report = q.verify_chain().expect("verify");
         assert!(!report.ok);
         assert_eq!(report.first_bad_seq, Some(2));
@@ -538,7 +592,11 @@ rules:
         assert_eq!(q.active_policy().expect("active").expect("some").version, 5);
         let rejected: i64 = q
             .connection()
-            .query_row("SELECT COUNT(*) FROM audit_chain WHERE record_type = 'policy.rejected'", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM audit_chain WHERE record_type = 'policy.rejected'",
+                [],
+                |r| r.get(0),
+            )
             .expect("count");
         assert_eq!(rejected, 2);
         assert!(q.verify_chain().expect("verify").ok);
@@ -549,7 +607,8 @@ rules:
         let mut q = Queue::open_in_memory(QueueConfig { max_events: 3 }).expect("open");
         let e = Engine::new(&bundle(1), TargetOs::Linux).expect("engine");
         let denied = ev(EventKind::FileRead, "/home/a/.ssh/id_rsa");
-        q.record(&denied, Some(&decide(&e, &denied))).expect("record");
+        q.record(&denied, Some(&decide(&e, &denied)))
+            .expect("record");
         for i in 0..10 {
             let low = ev(EventKind::FileWrite, &format!("/tmp/f{i}"));
             q.record(&low, Some(&decide(&e, &low))).expect("record");
@@ -559,7 +618,11 @@ rules:
         assert_eq!(stats.events_dropped, 8);
         let kept: i64 = q
             .connection()
-            .query_row("SELECT COUNT(*) FROM events WHERE id = ?1", [denied.id.to_string()], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM events WHERE id = ?1",
+                [denied.id.to_string()],
+                |r| r.get(0),
+            )
             .expect("kept");
         assert_eq!(kept, 1);
         assert!(q.verify_chain().expect("verify").ok);

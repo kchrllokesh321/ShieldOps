@@ -43,12 +43,12 @@ impl TargetOs {
 
 pub(crate) fn validate_pattern(p: &str) -> Result<(), String> {
     let p = p.replace('\\', "/");
-    let rooted = p.starts_with('/')
-        || p.starts_with("~/")
-        || p.starts_with("**/")
-        || is_drive_pattern(&p);
+    let rooted =
+        p.starts_with('/') || p.starts_with("~/") || p.starts_with("**/") || is_drive_pattern(&p);
     if !rooted {
-        return Err(format!("path pattern {p:?} must start with /, ~/, **/ or a drive letter"));
+        return Err(format!(
+            "path pattern {p:?} must start with /, ~/, **/ or a drive letter"
+        ));
     }
     if p.split('/').any(|seg| seg == "..") {
         return Err(format!("path pattern {p:?} must not contain .."));
@@ -59,7 +59,10 @@ pub(crate) fn validate_pattern(p: &str) -> Result<(), String> {
 
 fn is_drive_pattern(p: &str) -> bool {
     let b = p.as_bytes();
-    b.len() >= 3 && (b[0].is_ascii_alphabetic() || b[0] == b'?' || b[0] == b'*') && b[1] == b':' && b[2] == b'/'
+    b.len() >= 3
+        && (b[0].is_ascii_alphabetic() || b[0] == b'?' || b[0] == b'*')
+        && b[1] == b':'
+        && b[2] == b'/'
 }
 
 /// Expand `~/` into one pattern per home-directory prefix.
@@ -75,7 +78,10 @@ fn expand(pattern: &str, os: TargetOs) -> Vec<String> {
     }
 }
 
-pub(crate) fn build_globset(patterns: &[String], os: TargetOs) -> Result<Option<GlobSet>, globset::Error> {
+pub(crate) fn build_globset(
+    patterns: &[String],
+    os: TargetOs,
+) -> Result<Option<GlobSet>, globset::Error> {
     if patterns.is_empty() {
         return Ok(None);
     }
@@ -131,14 +137,28 @@ mod tests {
 
     #[test]
     fn normalizes_traversal() {
-        assert_eq!(normalize("/home/a/x/../.ssh/./id_rsa", TargetOs::Linux), "/home/a/.ssh/id_rsa");
-        assert_eq!(normalize("/../../etc/passwd", TargetOs::Linux), "/etc/passwd");
-        assert_eq!(normalize("C:\\Users\\bob\\..\\alice\\.aws\\credentials", TargetOs::Windows), "C:/Users/alice/.aws/credentials");
+        assert_eq!(
+            normalize("/home/a/x/../.ssh/./id_rsa", TargetOs::Linux),
+            "/home/a/.ssh/id_rsa"
+        );
+        assert_eq!(
+            normalize("/../../etc/passwd", TargetOs::Linux),
+            "/etc/passwd"
+        );
+        assert_eq!(
+            normalize(
+                "C:\\Users\\bob\\..\\alice\\.aws\\credentials",
+                TargetOs::Windows
+            ),
+            "C:/Users/alice/.aws/credentials"
+        );
     }
 
     #[test]
     fn home_expansion_matches_every_user() {
-        let set = build_globset(&["~/.ssh/**".into()], TargetOs::Linux).expect("ok").expect("some");
+        let set = build_globset(&["~/.ssh/**".into()], TargetOs::Linux)
+            .expect("ok")
+            .expect("some");
         assert!(set.is_match("/home/alice/.ssh/id_ed25519"));
         assert!(set.is_match("/root/.ssh/authorized_keys"));
         assert!(!set.is_match("/home/alice/project/.ssh_notes"));
@@ -147,7 +167,9 @@ mod tests {
 
     #[test]
     fn windows_is_case_insensitive() {
-        let set = build_globset(&["~/.aws/**".into()], TargetOs::Windows).expect("ok").expect("some");
+        let set = build_globset(&["~/.aws/**".into()], TargetOs::Windows)
+            .expect("ok")
+            .expect("some");
         assert!(set.is_match("C:/Users/Bob/.AWS/credentials"));
     }
 

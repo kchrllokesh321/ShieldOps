@@ -58,7 +58,9 @@ impl Effect {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum MinConfidence {
     #[default]
@@ -200,7 +202,9 @@ impl<'de> Deserialize<'de> for PortRange {
                     }
                 };
                 if a > b {
-                    return Err(serde::de::Error::custom(format!("port range {s} is reversed")));
+                    return Err(serde::de::Error::custom(format!(
+                        "port range {s} is reversed"
+                    )));
                 }
                 Ok(PortRange { start: a, end: b })
             }
@@ -230,8 +234,7 @@ fn rule_err(rule: &Rule, msg: impl Into<String>) -> PolicyError {
 fn valid_ident(s: &str, max: usize) -> bool {
     !s.is_empty()
         && s.len() <= max
-        && s
-            .chars()
+        && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
@@ -272,7 +275,10 @@ impl PolicyBundle {
         let mut ids = HashSet::new();
         for rule in &self.rules {
             if !valid_ident(&rule.id, 128) {
-                return Err(rule_err(rule, "id must be 1-128 characters of [A-Za-z0-9._-]"));
+                return Err(rule_err(
+                    rule,
+                    "id must be 1-128 characters of [A-Za-z0-9._-]",
+                ));
             }
             if !ids.insert(rule.id.as_str()) {
                 return Err(rule_err(rule, "duplicate rule id"));
@@ -288,7 +294,10 @@ fn validate_rule(rule: &Rule) -> Result<(), PolicyError> {
         return Err(rule_err(rule, "actions must not be empty"));
     }
     if rule.subjects.agents.is_empty() && !rule.subjects.applies_to_unknown {
-        return Err(rule_err(rule, "subjects.agents is empty and applies_to_unknown is false; the rule can never match"));
+        return Err(rule_err(
+            rule,
+            "subjects.agents is empty and applies_to_unknown is false; the rule can never match",
+        ));
     }
     for a in &rule.subjects.agents {
         if a != "*" && !valid_ident(a, 128) {
@@ -296,36 +305,62 @@ fn validate_rule(rule: &Rule) -> Result<(), PolicyError> {
         }
     }
     if rule.effect == Effect::Allow && rule.subjects.applies_to_unknown {
-        return Err(rule_err(rule, "allow rules cannot apply to unknown attribution"));
+        return Err(rule_err(
+            rule,
+            "allow rules cannot apply to unknown attribution",
+        ));
     }
     if rule.observe_only && rule.effect != Effect::Deny {
-        return Err(rule_err(rule, "observe_only only makes sense on deny rules"));
+        return Err(rule_err(
+            rule,
+            "observe_only only makes sense on deny rules",
+        ));
     }
     let any_file = rule.actions.iter().any(|k| k.is_file());
     let any_net = rule.actions.iter().any(|k| k.is_network());
     let any_proc = rule.actions.contains(&EventKind::ProcessExec);
     for (label, o) in [("objects", &rule.objects), ("except", &rule.except)] {
         if o.has_file() && !any_file {
-            return Err(rule_err(rule, format!("{label}.paths given but no file.* action")));
+            return Err(rule_err(
+                rule,
+                format!("{label}.paths given but no file.* action"),
+            ));
         }
         if o.has_network() && !any_net {
-            return Err(rule_err(rule, format!("{label}.hosts/cidrs/ports given but no net.* action")));
+            return Err(rule_err(
+                rule,
+                format!("{label}.hosts/cidrs/ports given but no net.* action"),
+            ));
         }
         if o.has_process() && !any_proc {
-            return Err(rule_err(rule, format!("{label}.executables/exe_sha256 given but no process.exec action")));
+            return Err(rule_err(
+                rule,
+                format!("{label}.executables/exe_sha256 given but no process.exec action"),
+            ));
         }
         for p in o.paths.iter().chain(&o.executables) {
-            crate::paths::validate_pattern(p).map_err(|m| rule_err(rule, format!("{label}: {m}")))?;
+            crate::paths::validate_pattern(p)
+                .map_err(|m| rule_err(rule, format!("{label}: {m}")))?;
         }
         for h in &o.hosts {
             let bare = h.strip_prefix("*.").unwrap_or(h);
-            if bare.is_empty() || bare.contains('*') || bare.contains('/') || bare.contains(char::is_whitespace) {
-                return Err(rule_err(rule, format!("{label}: invalid host pattern {h:?}")));
+            if bare.is_empty()
+                || bare.contains('*')
+                || bare.contains('/')
+                || bare.contains(char::is_whitespace)
+            {
+                return Err(rule_err(
+                    rule,
+                    format!("{label}: invalid host pattern {h:?}"),
+                ));
             }
         }
         for s in &o.exe_sha256 {
             if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(rule_err(rule, format!("{label}: exe_sha256 must be 64 hex characters")));
+                return Err(rule_err(
+                    rule,
+                    format!("{label}: exe_sha256 must be 64 hex characters"),
+                ));
             }
         }
     }

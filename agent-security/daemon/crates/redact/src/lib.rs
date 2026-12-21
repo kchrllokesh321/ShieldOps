@@ -70,7 +70,11 @@ impl Redactor {
                 0,
             ),
             rule("anthropic_key", r"sk-ant-[A-Za-z0-9_\-]{20,}", 0),
-            rule("openai_key", r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}", 0),
+            rule(
+                "openai_key",
+                r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}",
+                0,
+            ),
             rule("groq_key", r"\bgsk_[A-Za-z0-9]{20,}", 0),
             rule(
                 "github_token",
@@ -215,7 +219,12 @@ fn replace_group(caps: &Captures<'_>, rule: &Rule) -> String {
     let start = secret.start() - whole.start();
     let end = secret.end() - whole.start();
     let w = whole.as_str();
-    format!("{}{}{}", &w[..start], marker(rule.kind, secret.as_str()), &w[end..])
+    format!(
+        "{}{}{}",
+        &w[..start],
+        marker(rule.kind, secret.as_str()),
+        &w[end..]
+    )
 }
 
 fn marker(kind: &str, secret: &str) -> String {
@@ -224,7 +233,8 @@ fn marker(kind: &str, secret: &str) -> String {
 }
 
 fn is_marker(s: &str) -> bool {
-    s.trim_matches(|c| c == '"' || c == '\'').starts_with(MARKER_PREFIX)
+    s.trim_matches(|c| c == '"' || c == '\'')
+        .starts_with(MARKER_PREFIX)
 }
 
 #[derive(Clone, Copy)]
@@ -323,7 +333,9 @@ mod tests {
             (GITHUB, "github_token"),
             (AWS, "aws_access_key"),
         ] {
-            let out = r().redact_str(&format!("prefix {secret} suffix")).into_owned();
+            let out = r()
+                .redact_str(&format!("prefix {secret} suffix"))
+                .into_owned();
             assert!(!out.contains(secret), "{kind} leaked: {out}");
             assert!(out.contains(&format!("«redacted:{kind}:")), "{kind}: {out}");
             assert!(out.starts_with("prefix ") && out.ends_with(" suffix"));
@@ -341,7 +353,9 @@ mod tests {
 
     #[test]
     fn gitignore_style_colon_assignment_is_redacted() {
-        let out = r().redact_str(&format!("groq-api-key:{GROQ}.")).into_owned();
+        let out = r()
+            .redact_str(&format!("groq-api-key:{GROQ}."))
+            .into_owned();
         assert!(!out.contains(GROQ), "{out}");
     }
 
@@ -405,7 +419,9 @@ mod tests {
     #[test]
     fn high_entropy_fallback() {
         let token = "Zq8Lr2Vx7Nw4Kp1Ys6Ht3Bm9Cd5Fg0Jh2Qa";
-        let out = r().redact_str(&format!("--header X-Custom {token}")).into_owned();
+        let out = r()
+            .redact_str(&format!("--header X-Custom {token}"))
+            .into_owned();
         assert!(!out.contains(token), "{out}");
     }
 

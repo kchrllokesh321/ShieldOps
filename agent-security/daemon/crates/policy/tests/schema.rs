@@ -9,7 +9,8 @@ fn policies_dir() -> PathBuf {
 }
 
 fn validator() -> jsonschema::Validator {
-    let text = std::fs::read_to_string(policies_dir().join("schema/policy.schema.json")).expect("schema");
+    let text =
+        std::fs::read_to_string(policies_dir().join("schema/policy.schema.json")).expect("schema");
     let schema: Value = serde_json::from_str(&text).expect("schema is JSON");
     jsonschema::validator_for(&schema).expect("schema compiles")
 }
@@ -46,13 +47,17 @@ fn structurally_invalid_documents_fail_both() {
     ];
     for doc in cases {
         assert!(!v.is_valid(&yaml_to_json(doc)), "schema accepted: {doc}");
-        assert!(PolicyBundle::parse(doc).is_err(), "validator accepted: {doc}");
+        assert!(
+            PolicyBundle::parse(doc).is_err(),
+            "validator accepted: {doc}"
+        );
     }
 }
 
 #[test]
 fn round_trip_serialization_preserves_hash() {
-    let text = std::fs::read_to_string(policies_dir().join("examples/protect-secrets.yaml")).expect("read");
+    let text = std::fs::read_to_string(policies_dir().join("examples/protect-secrets.yaml"))
+        .expect("read");
     let a = PolicyBundle::parse(&text).expect("parse");
     let json = serde_json::to_string(&a).expect("ser");
     let b = PolicyBundle::parse(&json).expect("reparse");

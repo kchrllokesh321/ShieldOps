@@ -2,7 +2,7 @@
 //! overridden by an `allow` rule, because `deny` always outranks `allow` and these rules are
 //! evaluated first.
 
-use crate::bundle::{Effect, MinConfidence, Objects, Rule, Subjects, BUILTIN_PREFIX};
+use crate::bundle::{BUILTIN_PREFIX, Effect, MinConfidence, Objects, Rule, Subjects};
 use crate::paths::TargetOs;
 use events::{EventKind, Severity};
 
@@ -51,7 +51,9 @@ pub fn rules(os: TargetOs) -> Vec<Rule> {
     vec![
         Rule {
             id: format!("{BUILTIN_PREFIX}protect-daemon-files"),
-            description: Some("AI agents may not modify the security daemon, its policy or its database".into()),
+            description: Some(
+                "AI agents may not modify the security daemon, its policy or its database".into(),
+            ),
             subjects: any_agent(),
             actions: vec![
                 EventKind::FileWrite,
