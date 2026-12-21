@@ -2,6 +2,8 @@
 
 Status: **Approved.** Decisions: FastAPI backend, purpose-built policy matcher, Linux first.
 Phase 1 (Rust core, no OS hooks) is implemented in `agent-security/`; see its README.
+Phase 2 adds Linux observation only; coverage and gaps are in `linux-observation.md`.
+Enforcement is still not implemented.
 Findings F1–F2 (hard-coded keys) were removed from `Dockerfile` and `.gitignore` in a separate
 commit; the keys still have to be revoked at the providers because they remain in git history.
 

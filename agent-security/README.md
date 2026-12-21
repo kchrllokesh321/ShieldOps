@@ -7,11 +7,12 @@ the network, and, where the operating system allows, blocks what a policy forbid
 This module is independent of the ShieldOps container scanner in the repository root. Nothing
 here changes how `shieldops scan` builds or runs.
 
-> **Status: Phase 1 of the roadmap in
+> **Status: Phase 2 of the roadmap in
 > [`docs/ai-agent-security/PHASE-0-AUDIT.md`](../docs/ai-agent-security/PHASE-0-AUDIT.md).**
-> The policy engine, attribution, redaction and the local queue are complete and tested, and
-> they run offline against recorded events. Live OS monitoring (Linux eBPF first) is Phase 2.
-> Nothing in this phase observes or blocks anything on your machine.
+> Linux live monitoring is observation only. It does not block processes. File and network
+> coverage is partial; see
+> [`docs/ai-agent-security/linux-observation.md`](../docs/ai-agent-security/linux-observation.md).
+> Windows and macOS live monitoring are not implemented.
 
 ## What works today
 
@@ -31,6 +32,9 @@ here changes how `shieldops scan` builds or runs.
 - **Local SQLite queue with a hash-chained audit log.** Edits, deletions and reordering are
   detected by `queue verify`. Policies are only accepted with a strictly higher version, so
   rollbacks are rejected and audited.
+- **Linux observation.** `shieldops-agent monitor` loads eBPF tracepoints for process
+  fork/exec/exit, selected file syscalls, and IP `connect` attempts. Events are redacted,
+  attributed and evaluated offline into the local queue. Enforcement stays off.
 
 ## Layout
 
@@ -43,6 +47,7 @@ agent-security/
 │   ├── crates/policy       policy format, validation, engine, built-in rules
 │   ├── crates/queue        SQLite queue + audit chain
 │   ├── crates/platform     platform adapter trait + replay adapter
+│   ├── crates/platform-linux  Linux eBPF collector (observation only)
 │   ├── crates/agentctl     the shieldops-agent CLI
 │   ├── fuzz/               cargo-fuzz targets (nightly)
 │   └── deny.toml           cargo-deny policy
@@ -56,6 +61,7 @@ agent-security/
 ## Run it locally
 
 Requires Rust via [rustup](https://rustup.rs); the pinned toolchain installs automatically.
+Building the Linux collector also needs `clang`.
 
 ```bash
 cd agent-security/daemon
@@ -82,6 +88,12 @@ shieldops-agent policy evaluate --policy my-policy.yaml --events recorded.jsonl 
 
 # Try the redactor
 echo 'curl -H "Authorization: Bearer abcdefgh12345678" https://u:pw@host/' | shieldops-agent redact
+
+# Linux observation (root). Does not block.
+sudo shieldops-agent monitor start --policy ../policies/examples/protect-secrets.yaml \
+  --db /tmp/shieldops-agent.db --state-dir /tmp/shieldops-agent
+shieldops-agent monitor status --state-dir /tmp/shieldops-agent
+sudo shieldops-agent monitor stop --state-dir /tmp/shieldops-agent
 ```
 
 Exit codes: `0` success, `2` usage or input error, `3` a `--fail-on` outcome occurred,
@@ -111,5 +123,6 @@ separate job confirms the existing container scanner still builds and scans
 
 - It does not see or stop actions AI services perform in the cloud; only this device's
   processes, files and connections.
-- In this phase it observes nothing live; it evaluates recorded events.
+- On Linux it observes only the syscalls listed in the observation document. It does not see
+  every file or network operation, and it does not block any of them.
 - It never executes commands found in events, policies or model output.
