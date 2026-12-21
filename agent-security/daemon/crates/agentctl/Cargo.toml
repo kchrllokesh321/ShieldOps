@@ -23,9 +23,17 @@ serde_json.workspace = true
 clap.workspace = true
 anyhow.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+platform-linux.workspace = true
+uuid.workspace = true
+jiff.workspace = true
+events.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 rusqlite.workspace = true
+attribution.workspace = true
+queue.workspace = true
 
 [lints]
 workspace = true

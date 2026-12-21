@@ -16,6 +16,11 @@ use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+#[cfg(target_os = "linux")]
+use std::time::Duration;
+
+#[cfg(target_os = "linux")]
+mod monitor;
 
 const BUILTIN_CATALOG: &str = include_str!("../../../../policies/agent-catalog.yaml");
 
@@ -43,6 +48,48 @@ enum Command {
     /// Inspect a local queue database.
     #[command(subcommand)]
     Queue(QueueCmd),
+    /// Start, stop and inspect Linux live monitoring (observation only).
+    #[command(subcommand)]
+    Monitor(MonitorCmd),
+}
+
+#[derive(Subcommand)]
+enum MonitorCmd {
+    /// Report whether this host can load the eBPF collector.
+    Capabilities,
+    /// Start observation. Detaches unless --foreground is set.
+    Start {
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long, default_value = "/tmp/shieldops-agent")]
+        state_dir: PathBuf,
+        #[arg(long)]
+        catalog: Option<PathBuf>,
+        /// Stop automatically after this many seconds. Useful for tests.
+        #[arg(long)]
+        duration_secs: Option<u64>,
+        #[arg(long)]
+        foreground: bool,
+    },
+    /// Ask a running monitor to stop.
+    Stop {
+        #[arg(long, default_value = "/tmp/shieldops-agent")]
+        state_dir: PathBuf,
+    },
+    /// Print the monitor status file.
+    Status {
+        #[arg(long, default_value = "/tmp/shieldops-agent")]
+        state_dir: PathBuf,
+    },
+    /// Print recent redacted events from the queue.
+    Tail {
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long, default_value_t = 20)]
+        limit: u64,
+    },
 }
 
 #[derive(Subcommand)]
@@ -174,6 +221,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             println!("{}", serde_json::to_string_pretty(&q.stats()?)?);
             Ok(ExitCode::SUCCESS)
         }
+        Command::Monitor(cmd) => monitor_cmd(cmd),
         Command::Queue(QueueCmd::Verify { db }) => {
             let q = open_existing(&db)?;
             let report = q.verify_chain()?;
@@ -183,6 +231,38 @@ fn run(cli: Cli) -> Result<ExitCode> {
             } else {
                 ExitCode::from(4)
             })
+        }
+    }
+}
+
+fn monitor_cmd(cmd: MonitorCmd) -> Result<ExitCode> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cmd;
+        bail!("live monitoring is implemented only on Linux in this phase");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        match cmd {
+            MonitorCmd::Capabilities => monitor::capabilities(),
+            MonitorCmd::Start {
+                policy,
+                db,
+                state_dir,
+                catalog,
+                duration_secs,
+                foreground,
+            } => monitor::start(monitor::MonitorOpts {
+                policy,
+                db,
+                state_dir,
+                catalog,
+                duration: duration_secs.map(Duration::from_secs),
+                foreground,
+            }),
+            MonitorCmd::Stop { state_dir } => monitor::stop(&state_dir),
+            MonitorCmd::Status { state_dir } => monitor::status(&state_dir),
+            MonitorCmd::Tail { db, limit } => monitor::tail(&db, limit),
         }
     }
 }
