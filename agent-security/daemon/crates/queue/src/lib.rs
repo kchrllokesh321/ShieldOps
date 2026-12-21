@@ -7,8 +7,8 @@
 //! * Policies are accepted only with a strictly increasing version (rollback protection).
 //! * Size is bounded: low-value events are evicted first and the eviction itself is audited.
 
-use chrono::Utc;
 use events::Event;
+use jiff::Timestamp;
 use policy::{Decision, Outcome, PolicyBundle};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
@@ -97,7 +97,7 @@ impl Queue {
                 r#"
                 CREATE TABLE IF NOT EXISTS events (
                     id          TEXT PRIMARY KEY,
-                    ts          TEXT NOT NULL,
+                    ts_ms       INTEGER NOT NULL,
                     kind        TEXT NOT NULL,
                     agent_id    TEXT,
                     confidence  TEXT NOT NULL,
@@ -105,7 +105,7 @@ impl Queue {
                     body        TEXT NOT NULL,
                     uploaded    INTEGER NOT NULL DEFAULT 0
                 );
-                CREATE INDEX IF NOT EXISTS events_evict ON events(priority, ts);
+                CREATE INDEX IF NOT EXISTS events_evict ON events(priority, ts_ms);
                 CREATE TABLE IF NOT EXISTS decisions (
                     id             INTEGER PRIMARY KEY,
                     event_id       TEXT NOT NULL,
@@ -152,11 +152,11 @@ impl Queue {
         let tx = self.conn.transaction()?;
         let attribution = event.attribution.clone().unwrap_or_default();
         tx.execute(
-            "INSERT OR REPLACE INTO events (id, ts, kind, agent_id, confidence, priority, body)
+            "INSERT OR REPLACE INTO events (id, ts_ms, kind, agent_id, confidence, priority, body)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 event.id.to_string(),
-                event.ts.to_rfc3339(),
+                event.ts.as_millisecond(),
                 event.kind.as_str(),
                 attribution.agent_id,
                 attribution.confidence.as_str(),
@@ -172,7 +172,7 @@ impl Queue {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     d.event_id,
-                    event.ts.to_rfc3339(),
+                    event.ts.to_string(),
                     d.outcome.as_str(),
                     d.rule_id,
                     d.policy_version as i64,
@@ -226,7 +226,7 @@ impl Queue {
                 bundle.version as i64,
                 sha,
                 serde_json::to_string(bundle)?,
-                Utc::now().to_rfc3339(),
+                Timestamp::now().to_string(),
             ],
         )?;
         let body = serde_json::json!({
@@ -404,7 +404,7 @@ fn append(tx: &Transaction<'_>, record_type: &str, body: &str) -> Result<i64> {
     let hash = chain_hash(&prev, seq, record_type, body);
     tx.execute(
         "INSERT INTO audit_chain (seq, ts, record_type, body, prev_hash, record_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![seq, Utc::now().to_rfc3339(), record_type, body, prev, hash.to_vec()],
+        params![seq, Timestamp::now().to_string(), record_type, body, prev, hash.to_vec()],
     )?;
     Ok(seq)
 }
@@ -420,7 +420,7 @@ fn evict(tx: &Transaction<'_>, cap: u64) -> Result<()> {
     }
     let ids: Vec<String> = {
         let mut stmt =
-            tx.prepare("SELECT id FROM events WHERE priority = 0 ORDER BY ts, id LIMIT ?1")?;
+            tx.prepare("SELECT id FROM events WHERE priority = 0 ORDER BY ts_ms, id LIMIT ?1")?;
         stmt.query_map([excess], |r| r.get(0))?
             .collect::<std::result::Result<_, _>>()?
     };
@@ -487,7 +487,7 @@ rules:
             schema_version: events::SCHEMA_VERSION,
             id: uuid::Uuid::now_v7(),
             device_id: None,
-            ts: Utc::now(),
+            ts: Timestamp::now(),
             kind,
             actor: Actor {
                 pid: 1,

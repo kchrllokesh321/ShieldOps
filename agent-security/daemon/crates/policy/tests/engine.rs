@@ -1,4 +1,3 @@
-use chrono::Utc;
 use events::{
     Actor, Attribution, Confidence, Event, EventKind, Object, Protocol, SCHEMA_VERSION, Source,
 };
@@ -30,7 +29,7 @@ fn event(kind: EventKind, object: Object) -> Event {
         schema_version: SCHEMA_VERSION,
         id: uuid::Uuid::now_v7(),
         device_id: None,
-        ts: Utc::now(),
+        ts: jiff::Timestamp::now(),
         kind,
         actor: Actor {
             pid: 300,

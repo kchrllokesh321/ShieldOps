@@ -4,7 +4,7 @@
 //! [`Event`]s. Everything downstream — attribution, redaction, policy evaluation, the local
 //! queue and the backend — only ever sees this model.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::net::IpAddr;
@@ -294,8 +294,8 @@ pub struct Event {
     pub id: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
-    #[serde(default = "Utc::now")]
-    pub ts: DateTime<Utc>,
+    #[serde(default = "Timestamp::now")]
+    pub ts: Timestamp,
     pub kind: EventKind,
     pub actor: Actor,
     pub object: Object,
