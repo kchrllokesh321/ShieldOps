@@ -13,12 +13,10 @@ use windows::Win32::NetworkManagement::NetManagement::{
     NERR_UserExists, NetUserAdd, NetUserSetInfo, UF_DONT_EXPIRE_PASSWD, UF_NORMAL_ACCOUNT,
     UF_SCRIPT, USER_INFO_1, USER_INFO_1003, USER_PRIV_USER,
 };
-use windows::Win32::Security::{
-    LOGON32_LOGON_BATCH, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, LogonUserW,
-    LookupAccountNameW, SID_NAME_USE,
-};
+use windows::Win32::Security::{LookupAccountNameW, SID_NAME_USE};
 use windows::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateProcessAsUserW, PROCESS_INFORMATION, STARTUPINFOW,
+    CREATE_NO_WINDOW, CREATE_PROCESS_LOGON_FLAGS, CreateProcessWithLogonW, PROCESS_INFORMATION,
+    STARTUPINFOW,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -167,28 +165,31 @@ impl Drop for EngineChild {
 }
 
 pub fn spawn_engine(exe: &Path, args: &[String], state_dir: &Path) -> Result<EngineChild, String> {
-    enable_launch_privileges()?;
     let password = std::fs::read_to_string(cred_path(state_dir)).map_err(|e| e.to_string())?;
-    let token = logon(password.trim())?;
     let mut command = format!("\"{}\"", exe.display());
     for arg in args {
         command.push(' ');
         command.push_str(&quote(arg));
     }
     let mut command_wide: Vec<u16> = command.encode_utf16().chain(std::iter::once(0)).collect();
+    let user = wide_str(ENGINE_ACCOUNT);
+    let domain = wide_str(".");
+    let pass = wide_str(password.trim());
     let startup = STARTUPINFOW {
         cb: std::mem::size_of::<STARTUPINFOW>() as u32,
         ..Default::default()
     };
     let mut info = PROCESS_INFORMATION::default();
+    // An elevated Administrator token does not hold SeAssignPrimaryTokenPrivilege.
+    // The secondary logon service starts the engine account without that privilege.
     let spawned = unsafe {
-        CreateProcessAsUserW(
-            Some(token),
+        CreateProcessWithLogonW(
+            PCWSTR(user.as_ptr()),
+            PCWSTR(domain.as_ptr()),
+            PCWSTR(pass.as_ptr()),
+            CREATE_PROCESS_LOGON_FLAGS(0),
             PCWSTR::null(),
             Some(PWSTR(command_wide.as_mut_ptr())),
-            None,
-            None,
-            false,
             CREATE_NO_WINDOW,
             None,
             PCWSTR::null(),
@@ -197,7 +198,6 @@ pub fn spawn_engine(exe: &Path, args: &[String], state_dir: &Path) -> Result<Eng
         )
     };
     unsafe {
-        let _ = CloseHandle(token);
         if spawned.is_ok() {
             let _ = CloseHandle(info.hThread);
         }
@@ -239,84 +239,6 @@ pub fn process_is_administrator(pid: u32) -> Result<bool, String> {
         checked.map_err(|e| e.to_string())?;
         Ok(member.as_bool())
     }
-}
-
-fn enable_launch_privileges() -> Result<(), String> {
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
-    use windows::Win32::Security::{
-        AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
-        SE_ASSIGNPRIMARYTOKEN_NAME, SE_INCREASE_QUOTA_NAME, SE_PRIVILEGE_ENABLED,
-        TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
-    };
-    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-
-    unsafe {
-        let mut token = HANDLE::default();
-        OpenProcessToken(
-            GetCurrentProcess(),
-            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
-            &mut token,
-        )
-        .map_err(|e| format!("OpenProcessToken failed: {e}"))?;
-        let result = (|| {
-            for name in [SE_ASSIGNPRIMARYTOKEN_NAME, SE_INCREASE_QUOTA_NAME] {
-                let mut luid = LUID::default();
-                LookupPrivilegeValueW(PCWSTR::null(), name, &mut luid)
-                    .map_err(|e| format!("LookupPrivilegeValueW failed: {e}"))?;
-                let privileges = TOKEN_PRIVILEGES {
-                    PrivilegeCount: 1,
-                    Privileges: [LUID_AND_ATTRIBUTES {
-                        Luid: luid,
-                        Attributes: SE_PRIVILEGE_ENABLED,
-                    }],
-                };
-                AdjustTokenPrivileges(token, false, Some(&privileges), 0, None, None)
-                    .map_err(|e| format!("AdjustTokenPrivileges failed: {e}"))?;
-                let err = windows::Win32::Foundation::GetLastError();
-                if err.0 != 0 {
-                    return Err(format!(
-                        "cannot enable the privilege required to start the engine: {}",
-                        err.0
-                    ));
-                }
-            }
-            Ok(())
-        })();
-        let _ = CloseHandle(token);
-        result
-    }
-}
-
-fn logon(password: &str) -> Result<HANDLE, String> {
-    let user = wide_str(ENGINE_ACCOUNT);
-    let domain = wide_str(".");
-    let pass = wide_str(password);
-    let mut token = HANDLE::default();
-    let interactive = unsafe {
-        LogonUserW(
-            PCWSTR(user.as_ptr()),
-            PCWSTR(domain.as_ptr()),
-            PCWSTR(pass.as_ptr()),
-            LOGON32_LOGON_INTERACTIVE,
-            LOGON32_PROVIDER_DEFAULT,
-            &mut token,
-        )
-    };
-    if interactive.is_ok() {
-        return Ok(token);
-    }
-    unsafe {
-        LogonUserW(
-            PCWSTR(user.as_ptr()),
-            PCWSTR(domain.as_ptr()),
-            PCWSTR(pass.as_ptr()),
-            LOGON32_LOGON_BATCH,
-            LOGON32_PROVIDER_DEFAULT,
-            &mut token,
-        )
-        .map_err(|e| format!("LogonUserW failed: {e}"))?;
-    }
-    Ok(token)
 }
 
 fn load_or_create_password(state_dir: &Path) -> Result<String, String> {

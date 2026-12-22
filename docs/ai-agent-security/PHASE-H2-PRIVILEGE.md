@@ -62,6 +62,7 @@ unknown. An exited ancestor is not treated as `no_agent`.
 | Windows `monitor_windows` tests of `90376f6` | executed: 5 passed, 3 failed. Live cases failed because the policy directory granted write to the engine account |
 | Windows CI | not executed |
 | Fix for the privilege enable and the shared policy-directory check | compiled on the Linux host. Windows retest is not recorded yet |
+| Windows `monitor_windows` tests after `d7cc1ad` | executed: 5 passed, 3 failed. Engine start failed with `cannot enable the privilege required to start the engine: 1300` because the elevated token does not hold `SeAssignPrimaryTokenPrivilege` |
 
 ## What this run does not show
 
