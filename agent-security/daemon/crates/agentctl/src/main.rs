@@ -21,12 +21,16 @@ use std::time::Duration;
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod integrity;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod ipc;
 #[cfg(target_os = "linux")]
 mod monitor;
 #[cfg(target_os = "windows")]
 mod monitor_windows;
 #[cfg(any(test, target_os = "windows"))]
 mod pipeline;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod privilege;
 
 const BUILTIN_CATALOG: &str = include_str!("../../../../policies/agent-catalog.yaml");
 
@@ -95,6 +99,28 @@ enum MonitorCmd {
         db: PathBuf,
         #[arg(long, default_value_t = 20)]
         limit: u64,
+    },
+    /// Collector role. Started by `monitor start`.
+    #[command(hide = true)]
+    Collect {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long)]
+        ignore_pid: Vec<u32>,
+    },
+    /// Policy and audit role. Started by `monitor start` without collector privilege.
+    #[command(hide = true)]
+    Engine {
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        catalog: Option<PathBuf>,
     },
 }
 
@@ -275,6 +301,17 @@ fn monitor_cmd(cmd: MonitorCmd) -> Result<ExitCode> {
                 monitor::status(&state_dir.unwrap_or_else(integrity::default_state_dir))
             }
             MonitorCmd::Tail { db, limit } => monitor::tail(&db, limit),
+            MonitorCmd::Collect {
+                state_dir,
+                db,
+                ignore_pid,
+            } => monitor::collect(&state_dir, &db, &ignore_pid),
+            MonitorCmd::Engine {
+                policy,
+                db,
+                state_dir,
+                catalog,
+            } => monitor::engine(&policy, &db, &state_dir, catalog.as_deref()),
         }
     }
     #[cfg(target_os = "windows")]
@@ -303,6 +340,17 @@ fn monitor_cmd(cmd: MonitorCmd) -> Result<ExitCode> {
                 monitor_windows::status(&state_dir.unwrap_or_else(integrity::default_state_dir))
             }
             MonitorCmd::Tail { db, limit } => monitor_windows::tail(&db, limit),
+            MonitorCmd::Collect {
+                state_dir,
+                db,
+                ignore_pid,
+            } => monitor_windows::collect(&state_dir, &db, &ignore_pid),
+            MonitorCmd::Engine {
+                policy,
+                db,
+                state_dir,
+                catalog,
+            } => monitor_windows::engine(&policy, &db, &state_dir, catalog.as_deref()),
         }
     }
 }

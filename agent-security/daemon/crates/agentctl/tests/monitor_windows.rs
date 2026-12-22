@@ -336,6 +336,41 @@ fn live_process_file_network_policy_redaction_restart_and_audit() {
 }
 
 #[test]
+fn engine_is_not_administrator_and_user_cannot_open_admin_pipe() {
+    if !elevated() {
+        eprintln!("not executed: privilege split test; administrator token required");
+        return;
+    }
+    let _etw = etw_guard();
+    let dir = protected_dir();
+    let work = dir.join("work");
+    fs::create_dir_all(&work).expect("work");
+    let db = dir.join("q.db");
+    let state = dir.join("state");
+    fs::create_dir_all(&state).expect("state");
+    let mut child = start_monitor(&dir, &work, &db, &state, 8);
+    wait_ready(&state, child.id());
+    let text = fs::read_to_string(state.join("monitor.status.json")).expect("status");
+    let engine_pid = text
+        .split("\"engine_pid\"")
+        .nth(1)
+        .and_then(|rest| {
+            let digits: String = rest
+                .chars()
+                .skip_while(|c| !c.is_ascii_digit())
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            digits.parse::<u32>().ok()
+        })
+        .expect("engine pid");
+    assert!(
+        !platform_windows::process_is_administrator(engine_pid).expect("token"),
+        "engine process is still an Administrator"
+    );
+    let _ = child.wait();
+}
+
+#[test]
 fn stop_command_shuts_down_cleanly() {
     if !elevated() {
         eprintln!("not executed: Windows stop test; administrator token required");

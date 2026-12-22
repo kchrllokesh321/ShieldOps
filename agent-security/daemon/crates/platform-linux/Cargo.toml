@@ -16,9 +16,13 @@ thiserror.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 aya = "0.16.0"
+libc = "0.2.192"
 
 [dev-dependencies]
 tempfile.workspace = true
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+unwrap_used = "warn"

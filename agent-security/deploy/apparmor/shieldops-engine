@@ -1,0 +1,27 @@
+# AppArmor profile for the ShieldOps policy engine.
+# Install as an administrator:
+#   apparmor_parser -r /etc/apparmor.d/shieldops-engine
+# The collector is not confined by this profile. It keeps the privilege
+# required to attach eBPF telemetry.
+
+profile shieldops-engine /usr/local/bin/shieldops-agent flags=(attach_disconnected) {
+  #include <abstractions/base>
+
+  deny capability bpf,
+  deny capability perfmon,
+  deny capability sys_admin,
+  deny capability sys_ptrace,
+  deny capability net_admin,
+  deny capability mac_admin,
+
+  /usr/local/bin/shieldops-agent rix,
+  /etc/shieldops-agent/** r,
+  /var/lib/shieldops-agent/** rw,
+  /run/shieldops-agent/ r,
+  /run/shieldops-agent/** r,
+  /proc/*/status r,
+  /proc/*/stat r,
+
+  deny /tmp/** rw,
+  deny /var/tmp/** rw,
+}

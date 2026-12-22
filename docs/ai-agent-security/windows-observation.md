@@ -69,7 +69,9 @@ rewritten is stored as collected and may miss a `C:/Users/...` policy rule.
   session. A failed start exits 2 and writes `running: false`.
 - If process, file, or network enablement fails, the session is stopped and
   monitoring is not reported as healthy.
-- Default state directory and database are `C:\ProgramData\ShieldOps\Agent`.
+- Default state directory is `C:\ProgramData\ShieldOps\Agent\state`. The default
+  database is `C:\ProgramData\ShieldOps\Agent\queue\queue.db`. The state
+  directory must not be the database directory.
   `monitor start` refuses a state directory, database, or policy under `%TEMP%`
   or another user-writable temporary directory. The policy file must be copied
   into an administrator-owned directory before start. An elevated start sets the
@@ -86,17 +88,18 @@ cargo build -p agentctl
 
 # Observation only, even if the policy says enforce. Run from an elevated shell.
 # Copy the policy into the administrator-owned directory before starting.
-New-Item -ItemType Directory -Force -Path C:\ProgramData\ShieldOps\Agent | Out-Null
+New-Item -ItemType Directory -Force -Path C:\ProgramData\ShieldOps\Agent\state | Out-Null
+New-Item -ItemType Directory -Force -Path C:\ProgramData\ShieldOps\Agent\queue | Out-Null
 Copy-Item ..\policies\examples\protect-secrets.yaml C:\ProgramData\ShieldOps\Agent\policy.yaml
 
 .\target\debug\shieldops-agent.exe monitor start `
   --policy C:\ProgramData\ShieldOps\Agent\policy.yaml `
-  --db C:\ProgramData\ShieldOps\Agent\queue.db `
-  --state-dir C:\ProgramData\ShieldOps\Agent
+  --db C:\ProgramData\ShieldOps\Agent\queue\queue.db `
+  --state-dir C:\ProgramData\ShieldOps\Agent\state
 
-.\target\debug\shieldops-agent.exe monitor status --state-dir C:\ProgramData\ShieldOps\Agent
-.\target\debug\shieldops-agent.exe monitor tail --db C:\ProgramData\ShieldOps\Agent\queue.db
-.\target\debug\shieldops-agent.exe monitor stop --state-dir C:\ProgramData\ShieldOps\Agent
+.\target\debug\shieldops-agent.exe monitor status --state-dir C:\ProgramData\ShieldOps\Agent\state
+.\target\debug\shieldops-agent.exe monitor tail --db C:\ProgramData\ShieldOps\Agent\queue\queue.db
+.\target\debug\shieldops-agent.exe monitor stop --state-dir C:\ProgramData\ShieldOps\Agent\state
 ```
 
 `monitor status` exits 2 when the status file claims the collector is running

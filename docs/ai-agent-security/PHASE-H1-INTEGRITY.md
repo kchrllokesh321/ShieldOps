@@ -1,8 +1,8 @@
 # Phase H1 — Local integrity and honest status
 
 Status: implemented and checked. Monitoring remains observation only. This
-phase does not add blocking, WFP, a backend, or a dashboard. Phase H2 has not
-started.
+phase does not add blocking, WFP, a backend, or a dashboard. Phase H2 is
+recorded in [`PHASE-H2-PRIVILEGE.md`](PHASE-H2-PRIVILEGE.md).
 
 ## What changed
 

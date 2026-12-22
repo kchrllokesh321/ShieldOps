@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 pub fn default_state_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
-        PathBuf::from(r"C:\ProgramData\ShieldOps\Agent")
+        PathBuf::from(r"C:\ProgramData\ShieldOps\Agent\state")
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -21,7 +21,7 @@ pub fn default_state_dir() -> PathBuf {
 pub fn default_db() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
-        PathBuf::from(r"C:\ProgramData\ShieldOps\Agent\queue.db")
+        PathBuf::from(r"C:\ProgramData\ShieldOps\Agent\queue\queue.db")
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -53,11 +53,17 @@ pub fn prepare_install_dir(path: &Path) -> Result<()> {
 }
 
 pub fn refuse_untrusted_paths(state_dir: &Path, db: &Path, policy: &Path) -> Result<()> {
-    check_dir(state_dir, "state directory")?;
     let db_parent = db
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    if state_dir == db_parent {
+        bail!(
+            "state directory {} must not be the database directory",
+            state_dir.display()
+        );
+    }
+    check_dir(state_dir, "state directory")?;
     check_dir(db_parent, "database directory")?;
     if db.exists() {
         check_file(db, "database")?;
@@ -124,18 +130,43 @@ fn check_not_writable_by_others(path: &Path, label: &str) -> Result<()> {
     {
         use std::os::unix::fs::MetadataExt;
         let mut current = Some(path);
+        let mut first = true;
         while let Some(item) = current {
             let meta = std::fs::metadata(item)?;
             let mode = meta.mode();
-            if meta.uid() != 0 {
+            let engine = crate::privilege::engine_uid();
+            let engine_gid = crate::privilege::engine_gid();
+            let engine_owned_ok = first && label.starts_with("database");
+            let owner_ok = meta.uid() == 0 || (engine_owned_ok && engine == Some(meta.uid()));
+            let checking_state_dir = first && label.starts_with("state");
+            first = false;
+            if !owner_ok {
                 bail!(
                     "{label} {} is owned by uid {}, not root",
                     item.display(),
                     meta.uid()
                 );
             }
-            if mode & 0o022 != 0 {
+            let group_write = mode & 0o020 != 0;
+            let other_write = mode & 0o002 != 0;
+            let sticky_engine_dir = group_write
+                && !other_write
+                && mode & 0o1000 != 0
+                && meta.uid() == 0
+                && engine_gid == Some(meta.gid())
+                && !checking_state_dir;
+            if other_write
+                || (group_write && !sticky_engine_dir)
+                || (checking_state_dir && mode & 0o022 != 0)
+            {
                 bail!("{label} {} is writable by group or other", item.display());
+            }
+            if checking_state_dir && meta.uid() != 0 {
+                bail!(
+                    "{label} {} is owned by uid {}, not root",
+                    item.display(),
+                    meta.uid()
+                );
             }
             if item == Path::new("/") {
                 break;
@@ -145,7 +176,9 @@ fn check_not_writable_by_others(path: &Path, label: &str) -> Result<()> {
     }
     #[cfg(windows)]
     {
-        platform_windows::admin_path_ok(path).map_err(|e| anyhow::anyhow!("{label}: {e}"))?;
+        let allow_engine_write = label.starts_with("database");
+        platform_windows::trusted_path_ok(path, allow_engine_write)
+            .map_err(|e| anyhow::anyhow!("{label}: {e}"))?;
     }
     #[cfg(not(any(unix, windows)))]
     {

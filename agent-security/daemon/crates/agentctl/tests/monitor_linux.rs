@@ -284,6 +284,148 @@ fn root_refuses_temporary_paths_and_keeps_the_accepted_policy() {
 }
 
 #[test]
+fn privilege_split_security_checks() {
+    if !ready() {
+        eprintln!("skipping privilege split test: need root and attachable tracepoints");
+        return;
+    }
+    let dir = tempfile_dir();
+    let state = dir.join("state");
+    fs::create_dir_all(&state).expect("state");
+    let db = dir.join("q.db");
+    let mut child = bin()
+        .args([
+            "monitor",
+            "start",
+            "--foreground",
+            "--policy",
+            policy(&dir).to_str().expect("policy"),
+            "--db",
+            db.to_str().expect("db"),
+            "--state-dir",
+            state.to_str().expect("state"),
+            "--duration-secs",
+            "6",
+        ])
+        .spawn()
+        .expect("monitor");
+    wait_ready(&state);
+    let status_text = fs::read_to_string(state.join("monitor.status.json")).expect("status");
+    let engine_pid = json_u64(&status_text, "engine_pid").expect("engine pid");
+    let engine_status = fs::read_to_string(format!("/proc/{engine_pid}/status")).expect("engine");
+    let uid = status_field(&engine_status, "Uid:");
+    assert_ne!(uid, "0", "engine is still root");
+    let caps = status_field(&engine_status, "CapEff:");
+    let cap_bits = u64::from_str_radix(caps, 16).expect("caps");
+    assert_eq!(cap_bits & (1 << 39), 0, "engine still has CAP_BPF: {caps}");
+
+    let denied = Command::new("runuser")
+        .args([
+            "-u",
+            "ubuntu",
+            "--",
+            "python3",
+            "-c",
+            "import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])",
+        ])
+        .arg(state.join("admin.sock"))
+        .output()
+        .expect("connect");
+    assert!(
+        !denied.status.success(),
+        "unprivileged process connected to the admin socket"
+    );
+
+    let mut stream =
+        std::os::unix::net::UnixStream::connect(dir.join("engine.sock")).expect("engine");
+    use std::io::Write;
+    stream
+        .write_all(&(300_000u32).to_be_bytes())
+        .expect("oversized");
+    drop(stream);
+    thread::sleep(Duration::from_millis(200));
+    let still = bin()
+        .args([
+            "monitor",
+            "status",
+            "--state-dir",
+            state.to_str().expect("state"),
+        ])
+        .output()
+        .expect("status");
+    assert!(
+        still.status.success(),
+        "bad IPC stopped collection: {}",
+        String::from_utf8_lossy(&still.stdout)
+    );
+
+    let policy_frame = br#"{"v":1,"body":{"type":"policy","policy":"mode: enforce"}}"#;
+    let mut framed = (policy_frame.len() as u32).to_be_bytes().to_vec();
+    framed.extend_from_slice(policy_frame);
+    let mut policy_stream =
+        std::os::unix::net::UnixStream::connect(dir.join("engine.sock")).expect("policy channel");
+    policy_stream.write_all(&framed).expect("policy frame");
+    drop(policy_stream);
+    thread::sleep(Duration::from_millis(200));
+    let after_policy = bin()
+        .args([
+            "monitor",
+            "status",
+            "--state-dir",
+            state.to_str().expect("state"),
+        ])
+        .output()
+        .expect("status");
+    assert!(
+        after_policy.status.success(),
+        "policy frame stopped collection: {}",
+        String::from_utf8_lossy(&after_policy.stdout)
+    );
+
+    let killed = Command::new("kill")
+        .args(["-KILL", &engine_pid.to_string()])
+        .status()
+        .expect("kill");
+    assert!(killed.success());
+    thread::sleep(Duration::from_millis(400));
+    let degraded = bin()
+        .args([
+            "monitor",
+            "status",
+            "--state-dir",
+            state.to_str().expect("state"),
+        ])
+        .output()
+        .expect("status");
+    assert_eq!(
+        degraded.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&degraded.stdout)
+    );
+    let _ = child.wait();
+}
+
+fn json_u64(text: &str, key: &str) -> Option<u64> {
+    let needle = format!("\"{key}\"");
+    let rest = text.split(&needle).nth(1)?;
+    let digits: String = rest
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse().ok()
+}
+
+fn status_field<'a>(status: &'a str, key: &str) -> &'a str {
+    status
+        .lines()
+        .find(|line| line.starts_with(key))
+        .and_then(|line| line.split_whitespace().nth(1))
+        .unwrap_or("")
+}
+
+#[test]
 fn capabilities_reports_linux_probe() {
     let out = bin()
         .args(["monitor", "capabilities"])

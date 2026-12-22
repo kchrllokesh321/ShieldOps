@@ -19,6 +19,8 @@ here changes how `shieldops scan` builds or runs.
 > [`docs/ai-agent-security/PHASE-3-WINDOWS.md`](../docs/ai-agent-security/PHASE-3-WINDOWS.md).
 > Local path, status, and audit checks from Phase H1 are recorded in
 > [`docs/ai-agent-security/PHASE-H1-INTEGRITY.md`](../docs/ai-agent-security/PHASE-H1-INTEGRITY.md).
+> The collector and engine privilege split from Phase H2 is recorded in
+> [`docs/ai-agent-security/PHASE-H2-PRIVILEGE.md`](../docs/ai-agent-security/PHASE-H2-PRIVILEGE.md).
 
 ## What works today
 

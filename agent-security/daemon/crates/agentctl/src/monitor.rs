@@ -29,14 +29,6 @@ pub struct MonitorOpts {
     pub foreground: bool,
 }
 
-#[derive(Default)]
-struct Counters {
-    seen: u64,
-    recorded: u64,
-    forks: u64,
-    lost_audited: u64,
-}
-
 struct LiveProc {
     start_time: u64,
     ppid: u32,
@@ -146,6 +138,16 @@ pub fn status(state_dir: &Path) -> Result<ExitCode> {
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(ExitCode::from(2));
     }
+    if claimed_running
+        && let Some(engine_pid) = value.get("engine_pid").and_then(|v| v.as_u64())
+        && !pid_alive(&engine_pid.to_string())
+    {
+        value["running"] = serde_json::json!(false);
+        value["error"] =
+            serde_json::json!("engine process is not running; monitoring is not healthy");
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(ExitCode::from(2));
+    }
     if claimed_running && required_source_down(&value) {
         value["running"] = serde_json::json!(false);
         value["error"] =
@@ -239,6 +241,9 @@ fn run_foreground(opts: MonitorOpts) -> Result<ExitCode> {
         bail!("{}", probe.reason);
     }
 
+    crate::integrity::refuse_temp_path(&opts.state_dir, "state directory")?;
+    crate::integrity::refuse_temp_path(&opts.db, "database")?;
+    crate::integrity::refuse_temp_path(&opts.policy, "policy")?;
     if is_root() {
         crate::integrity::prepare_install_dir(&opts.state_dir)?;
         if let Some(parent) = opts.db.parent()
@@ -247,185 +252,421 @@ fn run_foreground(opts: MonitorOpts) -> Result<ExitCode> {
             crate::integrity::prepare_install_dir(parent)?;
         }
     }
+    if !is_root() {
+        bail!("monitor start needs root so the collector and engine can be separated");
+    }
+    crate::privilege::ensure_engine_account(&opts.state_dir)?;
+    crate::privilege::grant_engine_access(&opts.state_dir, &opts.db, &opts.policy)?;
     crate::integrity::refuse_untrusted_paths(&opts.state_dir, &opts.db, &opts.policy)?;
     fs::write(
         opts.state_dir.join("monitor.pid"),
         format!("{}\n", std::process::id()),
     )?;
+    let _ = fs::remove_file(engine_stop_path(&opts.db));
+    spawn_roles(&opts, &probe)
+}
 
-    let mut bundle = load_policy(&opts.policy)?;
-    // Phase 2 is observation only, even if the bundle asks to enforce.
-    bundle.mode = Mode::Observe;
-    let mut table = ProcessTable::new(load_catalog(opts.catalog.as_deref())?);
-    seed_table(&mut table);
-    let redactor = Redactor::new();
-    let mut queue = Queue::open(&opts.db, QueueConfig::default())
-        .with_context(|| format!("opening {}", opts.db.display()))?;
-    bundle = crate::accept_or_keep(&mut queue, bundle)?;
-    let engine = Engine::new(&bundle, TargetOs::Linux)?;
+fn spawn_roles(opts: &MonitorOpts, probe: &platform_linux::Probe) -> Result<ExitCode> {
+    let exe = std::env::current_exe()?;
+    let engine_exe = crate::privilege::engine_executable(&opts.state_dir)?;
+    let mut engine_cmd = crate::privilege::engine_command(&engine_exe, &opts.state_dir)?;
+    engine_cmd
+        .arg("monitor")
+        .arg("engine")
+        .arg("--policy")
+        .arg(&opts.policy)
+        .arg("--db")
+        .arg(&opts.db)
+        .arg("--state-dir")
+        .arg(&opts.state_dir);
+    if let Some(catalog) = &opts.catalog {
+        engine_cmd.arg("--catalog").arg(catalog);
+    }
+    let mut engine = engine_cmd.spawn().context("starting engine")?;
+    let socket = opts
+        .db
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("engine.sock");
+    let ready_deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < ready_deadline && !socket.exists() {
+        if engine.try_wait()?.is_some() {
+            bail!("engine exited before the collector channel was ready");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    if !socket.exists() {
+        let _ = engine.kill();
+        bail!("engine did not open the collector channel");
+    }
 
-    let mut collector = match LinuxCollector::open(std::process::id()) {
-        Ok(c) => c,
-        Err(e) => {
-            let msg = format!("cannot start monitoring: {e}. {}", probe.reason);
+    let mut collector_cmd = std::process::Command::new(&exe);
+    collector_cmd
+        .arg("monitor")
+        .arg("collect")
+        .arg("--state-dir")
+        .arg(&opts.state_dir)
+        .arg("--db")
+        .arg(&opts.db)
+        .arg("--ignore-pid")
+        .arg(std::process::id().to_string())
+        .arg("--ignore-pid")
+        .arg(engine.id().to_string());
+    let mut collector = collector_cmd.spawn().context("starting collector")?;
+    let engine_uid = crate::privilege::engine_uid().unwrap_or(u32::MAX);
+    let admin = bind_admin(&opts.state_dir)?;
+    let started = Instant::now();
+    write_status(
+        &opts.state_dir,
+        &serde_json::json!({
+            "running": true,
+            "pid": std::process::id(),
+            "collector_pid": collector.id(),
+            "engine_pid": engine.id(),
+            "engine_uid": engine_uid,
+            "mode": "observe",
+            "enforcement": "unavailable",
+            "lost": 0,
+            "probe": probe,
+            "note": "Observation only. Collector and engine are separate processes.",
+        }),
+    )?;
+
+    loop {
+        if opts.state_dir.join("monitor.stop").exists()
+            || opts
+                .duration
+                .is_some_and(|limit| started.elapsed() >= limit)
+        {
+            let _ = fs::write(opts.state_dir.join("monitor.stop"), b"stop\n");
+            let _ = fs::write(engine_stop_path(&opts.db), b"stop\n");
+            wait_for_exit(&mut collector, Duration::from_secs(3));
+            wait_for_exit(&mut engine, Duration::from_secs(3));
+            let health = read_collector_health(&opts.state_dir);
             write_status(
                 &opts.state_dir,
-                &serde_json::json!({"running": false, "error": msg, "probe": probe}),
+                &serde_json::json!({
+                    "running": false,
+                    "lost": health.0,
+                    "events_seen": health.1,
+                    "elapsed_ms": started.elapsed().as_millis(),
+                }),
             )?;
+            let _ = fs::remove_file(opts.state_dir.join("admin.sock"));
+            let _ = fs::remove_file(opts.state_dir.join("monitor.pid"));
+            let _ = fs::remove_file(&socket);
+            return Ok(ExitCode::SUCCESS);
+        }
+        if let Some(status) = engine.try_wait()? {
+            let _ = collector.kill();
+            let _ = collector.wait();
+            let msg = format!("engine exited ({status}); monitoring is not healthy");
+            write_failed_status(&opts.state_dir, &msg)?;
             bail!("{msg}");
         }
-    };
+        if let Some(status) = collector.try_wait()? {
+            let _ = engine.kill();
+            let _ = engine.wait();
+            let msg = format!("collector exited ({status}); monitoring is not healthy");
+            write_failed_status(&opts.state_dir, &msg)?;
+            bail!("{msg}");
+        }
+        let health = read_collector_health(&opts.state_dir);
+        write_status(
+            &opts.state_dir,
+            &serde_json::json!({
+                "running": health.0 == 0,
+                "pid": std::process::id(),
+                "collector_pid": collector.id(),
+                "engine_pid": engine.id(),
+                "engine_uid": engine_uid,
+                "mode": "observe",
+                "enforcement": "unavailable",
+                "lost": health.0,
+                "events_seen": health.1,
+                "probe": probe,
+                "note": "Observation only. Collector and engine are separate processes.",
+            }),
+        )?;
+        serve_admin(&admin);
+        thread::sleep(Duration::from_millis(50));
+    }
+}
 
-    let caps = collector.capabilities();
+fn engine_stop_path(db: &Path) -> PathBuf {
+    db.parent().unwrap_or(Path::new(".")).join("engine.stop")
+}
+
+fn engine_should_stop(_state_dir: &Path, db: &Path) -> bool {
+    // The state directory stays mode 0700, so the engine watches a stop file
+    // in the database directory instead.
+    engine_stop_path(db).exists()
+}
+
+fn wait_for_exit(child: &mut std::process::Child, limit: Duration) {
+    let start = Instant::now();
+    while start.elapsed() < limit {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => thread::sleep(Duration::from_millis(50)),
+            Err(_) => return,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn bind_admin(state_dir: &Path) -> Result<std::os::unix::net::UnixListener> {
+    let path = state_dir.join("admin.sock");
+    let listener = crate::ipc::bind_unix(&path)?;
+    fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    Ok(listener)
+}
+
+fn serve_admin(listener: &std::os::unix::net::UnixListener) {
+    let Ok((mut stream, _)) = listener.accept() else {
+        return;
+    };
+    let _ = stream.set_nonblocking(false);
+    let Ok(uid) = crate::ipc::peer_uid(&stream) else {
+        return;
+    };
+    if uid != 0 {
+        return;
+    }
+    match crate::ipc::read_frame(&mut stream) {
+        Ok(frame) if matches!(frame.body, crate::ipc::Body::Health { .. }) => {
+            let _ = crate::ipc::write_frame(
+                &mut stream,
+                &crate::ipc::Frame {
+                    v: crate::ipc::SCHEMA,
+                    body: crate::ipc::Body::Health {
+                        lost: 0,
+                        healthy: true,
+                    },
+                },
+            );
+        }
+        _ => {}
+    }
+}
+
+fn read_collector_health(state_dir: &Path) -> (u64, u64) {
+    let Ok(text) = fs::read_to_string(state_dir.join("collector.health.json")) else {
+        return (0, 0);
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return (0, 0);
+    };
+    (
+        value.get("lost").and_then(|v| v.as_u64()).unwrap_or(0),
+        value
+            .get("events_seen")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
+    )
+}
+
+pub fn engine(
+    policy: &Path,
+    db: &Path,
+    state_dir: &Path,
+    catalog: Option<&Path>,
+) -> Result<ExitCode> {
+    let mut bundle = load_policy(policy)?;
+    bundle.mode = Mode::Observe;
+    let mut table = ProcessTable::new(load_catalog(catalog)?);
+    seed_table(&mut table);
+    let redactor = Redactor::new();
+    let mut queue = Queue::open(db, QueueConfig::default())
+        .with_context(|| format!("opening {}", db.display()))?;
+    bundle = crate::accept_or_keep(&mut queue, bundle)?;
+    let engine = Engine::new(&bundle, TargetOs::Linux)?;
     queue.audit(
         "monitor.started",
         &serde_json::json!({
             "mode": "observe",
             "policy_id": engine.policy_id(),
             "policy_version": engine.version(),
-            "capabilities": caps,
-            "attaches": collector.attaches,
         })
         .to_string(),
     )?;
-
-    let mut procs = HashMap::<u32, LiveProc>::new();
-    seed_procs(&mut procs);
-    let mut counters = Counters::default();
-    let started = Instant::now();
-    let mut last_lost = 0u64;
-    let process_cpu_start = process_cpu_ms();
-    let mut stop_deadline: Option<Instant> = None;
-
+    platform_linux::apply_engine_seccomp().map_err(|e| anyhow::anyhow!("{e}"))?;
+    let socket = db.parent().unwrap_or(Path::new(".")).join("engine.sock");
+    let listener = crate::ipc::bind_unix(&socket)?;
+    fs::set_permissions(&socket, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    let mut recorded = 0u64;
     loop {
-        if stop_deadline.is_none() && opts.state_dir.join("monitor.stop").exists() {
-            // Keep reading until the ring is empty or the flush deadline passes.
-            // Status, loss accounting and this deadline are checked between batches.
-            stop_deadline = Some(Instant::now() + Duration::from_secs(20));
-        }
-        if stop_deadline.is_none()
-            && let Some(limit) = opts.duration
-            && started.elapsed() >= limit
-        {
+        if engine_should_stop(state_dir, db) {
             break;
         }
-        let batch = match collector.poll_raw() {
-            Ok(batch) => batch,
-            Err(e) => {
-                let msg = format!("ring-buffer read failed: {e}");
-                write_failed_status(&opts.state_dir, &msg)?;
-                bail!("{msg}");
-            }
-        };
-        let batch_empty = batch.is_empty();
-        for raw in batch {
-            counters.seen += 1;
-            if raw.kind == KIND_FORK {
-                counters.forks += 1;
-            }
-            match handle_raw(
-                &raw,
-                &mut table,
-                &mut procs,
-                &engine,
-                &redactor,
-                &mut queue,
-                &mut collector,
-            ) {
-                Ok(true) => counters.recorded += 1,
-                Ok(false) => {}
-                Err(e) => {
-                    let msg = format!("event store failed: {e:#}");
-                    write_failed_status(&opts.state_dir, &msg)?;
-                    bail!("{msg}");
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                stream.set_nonblocking(false)?;
+                let Ok(uid) = crate::ipc::peer_uid(&stream) else {
+                    continue;
+                };
+                if uid != 0 {
+                    continue;
+                }
+                while let Ok(frame) = crate::ipc::read_frame(&mut stream) {
+                    match frame.body {
+                        crate::ipc::Body::Event { event } => {
+                            let mut event = *event;
+                            finish_event(&mut event, &table, &engine, &redactor, &mut queue)?;
+                            match (&event.kind, &event.object) {
+                                (EventKind::ProcessExec, object) => {
+                                    table.observe_exec(&event.actor, object);
+                                }
+                                (
+                                    EventKind::ProcessExit,
+                                    Object::Process {
+                                        pid, start_time, ..
+                                    },
+                                ) => table.observe_exit(*pid, *start_time),
+                                _ => {}
+                            }
+                            recorded = queue.stats().map(|stats| stats.events).unwrap_or(recorded);
+                        }
+                        crate::ipc::Body::Fork {
+                            parent_pid,
+                            parent_start,
+                            child_pid,
+                            child_start,
+                        } => {
+                            let parent = Actor {
+                                pid: parent_pid,
+                                start_time: parent_start,
+                                ..Actor::default()
+                            };
+                            table.observe_fork(&parent, child_pid, child_start);
+                        }
+                        crate::ipc::Body::Health { lost, .. } if lost > 0 => {
+                            queue.audit(
+                                "events.lost",
+                                &serde_json::json!({"lost_total": lost}).to_string(),
+                            )?;
+                        }
+                        crate::ipc::Body::Health { .. } | crate::ipc::Body::Stop => {}
+                    }
                 }
             }
-        }
-        let lost = collector.lost();
-        if lost > last_lost {
-            let delta = lost - last_lost;
-            if let Err(e) = queue.audit(
-                "events.lost",
-                &serde_json::json!({
-                    "lost_total": lost,
-                    "lost_since_last": delta,
-                    "reason": "ring buffer reserve failed; the traced process was not blocked",
-                })
-                .to_string(),
-            ) {
-                let msg = format!("event store failed: {e}");
-                write_failed_status(&opts.state_dir, &msg)?;
-                bail!("{msg}");
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(20));
             }
-            counters.lost_audited += delta;
-            last_lost = lost;
-        }
-        let elapsed = started.elapsed();
-        write_status(
-            &opts.state_dir,
-            &serde_json::json!({
-                "running": true,
-                "pid": std::process::id(),
-                "mode": "observe",
-                "enforcement": "unavailable",
-                "policy_id": engine.policy_id(),
-                "policy_version": engine.version(),
-                "events_seen": counters.seen,
-                "events_recorded": counters.recorded,
-                "forks": counters.forks,
-                "lost": lost,
-                "elapsed_ms": elapsed.as_millis(),
-                "process_cpu_ms": process_cpu_ms().saturating_sub(process_cpu_start),
-                "capabilities": caps,
-                "attaches": collector.attaches,
-                "note": "Observation only. Not every file or network operation is collected.",
-            }),
-        )?;
-        if let Some(deadline) = stop_deadline
-            && (batch_empty || Instant::now() >= deadline)
-        {
-            break;
-        }
-        if stop_deadline.is_none() {
-            thread::sleep(Duration::from_millis(15));
+            Err(err) => return Err(err.into()),
         }
     }
-
-    let lost = collector.lost();
     queue.audit(
         "monitor.stopped",
-        &serde_json::json!({
-            "events_seen": counters.seen,
-            "events_recorded": counters.recorded,
-            "lost": lost,
-            "elapsed_ms": started.elapsed().as_millis(),
-        })
-        .to_string(),
+        &serde_json::json!({"events_recorded": recorded}).to_string(),
     )?;
-    write_status(
-        &opts.state_dir,
-        &serde_json::json!({
-            "running": false,
-            "events_seen": counters.seen,
-            "events_recorded": counters.recorded,
-            "lost": lost,
-            "elapsed_ms": started.elapsed().as_millis(),
-            "process_cpu_ms": process_cpu_ms().saturating_sub(process_cpu_start),
-        }),
-    )?;
-    let _ = fs::remove_file(opts.state_dir.join("monitor.pid"));
-    let _ = process_cpu_start;
     Ok(ExitCode::SUCCESS)
+}
+
+pub fn collect(state_dir: &Path, db: &Path, ignore: &[u32]) -> Result<ExitCode> {
+    let socket = db.parent().unwrap_or(Path::new(".")).join("engine.sock");
+    let mut stream = loop {
+        match std::os::unix::net::UnixStream::connect(&socket) {
+            Ok(stream) => break stream,
+            Err(_) => thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    let mut collector = LinuxCollector::open(std::process::id())
+        .map_err(|e| anyhow::anyhow!("cannot start monitoring: {e}"))?;
+    let mut procs = HashMap::<u32, LiveProc>::new();
+    seed_procs(&mut procs);
+    let mut table = ProcessTable::new(load_catalog(None)?);
+    let mut seen_lost = 0u64;
+    let mut seen = 0u64;
+    loop {
+        if state_dir.join("monitor.stop").exists() || !state_dir.join("monitor.pid").exists() {
+            let _ = crate::ipc::write_frame(
+                &mut stream,
+                &crate::ipc::Frame {
+                    v: crate::ipc::SCHEMA,
+                    body: crate::ipc::Body::Stop,
+                },
+            );
+            break;
+        }
+        let batch = collector
+            .poll_raw()
+            .map_err(|e| anyhow::anyhow!("ring-buffer read failed: {e}"))?;
+        for raw in batch {
+            if ignore.contains(&raw.tgid) {
+                continue;
+            }
+            emit_raw(&raw, &mut table, &mut procs, &mut collector, &mut stream)?;
+            seen = seen.saturating_add(1);
+        }
+        let lost = collector.lost();
+        let _ = fs::write(
+            state_dir.join("collector.health.json"),
+            serde_json::json!({"lost": lost, "events_seen": seen, "healthy": true}).to_string(),
+        );
+        if lost != seen_lost {
+            seen_lost = lost;
+            crate::ipc::write_frame(
+                &mut stream,
+                &crate::ipc::Frame {
+                    v: crate::ipc::SCHEMA,
+                    body: crate::ipc::Body::Health {
+                        lost,
+                        healthy: true,
+                    },
+                },
+            )?;
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn emit_raw(
+    raw: &RawEvent,
+    table: &mut ProcessTable,
+    procs: &mut HashMap<u32, LiveProc>,
+    collector: &mut LinuxCollector,
+    stream: &mut std::os::unix::net::UnixStream,
+) -> Result<()> {
+    let mut sink = Vec::new();
+    handle_raw(raw, table, procs, collector, &mut sink)?;
+    if raw.kind == KIND_FORK {
+        let parent = actor_for(raw.ppid, procs);
+        crate::ipc::write_frame(
+            stream,
+            &crate::ipc::Frame {
+                v: crate::ipc::SCHEMA,
+                body: crate::ipc::Body::Fork {
+                    parent_pid: raw.ppid,
+                    parent_start: parent.start_time,
+                    child_pid: raw.tgid,
+                    child_start: start_time(raw.tgid, raw.ktime_ns),
+                },
+            },
+        )?;
+    }
+    for event in sink {
+        crate::ipc::write_frame(
+            stream,
+            &crate::ipc::Frame {
+                v: crate::ipc::SCHEMA,
+                body: crate::ipc::Body::Event {
+                    event: Box::new(event),
+                },
+            },
+        )?;
+    }
+    Ok(())
 }
 
 fn handle_raw(
     raw: &RawEvent,
     table: &mut ProcessTable,
     procs: &mut HashMap<u32, LiveProc>,
-    engine: &Engine,
-    redactor: &Redactor,
-    queue: &mut Queue,
     collector: &mut LinuxCollector,
+    out: &mut Vec<Event>,
 ) -> Result<bool> {
     match raw.kind {
         KIND_FORK => {
@@ -469,7 +710,7 @@ fn handle_raw(
                 platform_linux::linux_ppid(raw.tgid).unwrap_or(0)
             };
             let parent = actor_for(ppid, procs);
-            let mut event = Event {
+            let event = Event {
                 schema_version: events::SCHEMA_VERSION,
                 id: uuid_now(),
                 device_id: None,
@@ -497,10 +738,9 @@ fn handle_raw(
                     exe,
                 },
             );
-            let before = queue.stats().map(|s| s.events).unwrap_or(0);
-            finish_event(&mut event, table, engine, redactor, queue)?;
             table.observe_exec(&event.actor, &event.object);
-            Ok(recorded_after(queue, before))
+            out.push(event);
+            Ok(true)
         }
         KIND_EXIT => {
             let live = procs.remove(&raw.tgid);
@@ -510,7 +750,7 @@ fn handle_raw(
                 .map(|p| p.exe.clone())
                 .unwrap_or_else(|| raw.comm.clone());
             let ppid = live.as_ref().map(|p| p.ppid).unwrap_or(raw.ppid);
-            let mut event = base_event(
+            let event = base_event(
                 EventKind::ProcessExit,
                 Actor {
                     pid: raw.tgid,
@@ -531,10 +771,9 @@ fn handle_raw(
                     signer: None,
                 },
             );
-            let before = queue.stats().map(|s| s.events).unwrap_or(0);
-            finish_event(&mut event, table, engine, redactor, queue)?;
             table.observe_exit(raw.tgid, start);
-            Ok(recorded_after(queue, before))
+            out.push(event);
+            Ok(true)
         }
         KIND_FILE => {
             let kind = match raw.op {
@@ -571,9 +810,8 @@ fn handle_raw(
                 },
             );
             event.actor.user = Some(raw.uid.to_string());
-            let before = queue.stats().map(|s| s.events).unwrap_or(0);
-            finish_event(&mut event, table, engine, redactor, queue)?;
-            Ok(recorded_after(queue, before))
+            out.push(event);
+            Ok(true)
         }
         KIND_CONNECT => {
             let ip = match raw.family {
@@ -586,7 +824,7 @@ fn handle_raw(
                 10 => Some(std::net::IpAddr::from(raw.addr)),
                 _ => None,
             };
-            let mut event = base_event(
+            let event = base_event(
                 EventKind::NetConnect,
                 actor_for(raw.tgid, procs),
                 Object::Network {
@@ -596,9 +834,8 @@ fn handle_raw(
                     protocol: Protocol::Tcp,
                 },
             );
-            let before = queue.stats().map(|s| s.events).unwrap_or(0);
-            finish_event(&mut event, table, engine, redactor, queue)?;
-            Ok(recorded_after(queue, before))
+            out.push(event);
+            Ok(true)
         }
         _ => Ok(false),
     }
@@ -620,10 +857,6 @@ fn finish_event(
         queue.record(event, Some(&decision))?;
     }
     Ok(())
-}
-
-fn recorded_after(queue: &Queue, before: u64) -> bool {
-    queue.stats().map(|s| s.events > before).unwrap_or(false)
 }
 
 fn base_event(kind: EventKind, actor: Actor, object: Object) -> Event {
@@ -795,20 +1028,6 @@ fn pid_alive(pid: &str) -> bool {
     !status
         .lines()
         .any(|line| line.starts_with("State:") && line.contains('Z'))
-}
-
-fn process_cpu_ms() -> u64 {
-    let Ok(stat) = fs::read_to_string("/proc/self/stat") else {
-        return 0;
-    };
-    let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r) else {
-        return 0;
-    };
-    let fields: Vec<&str> = rest.split_whitespace().collect();
-    // utime and stime are fields 14 and 15 of stat, index 11 and 12 after the state field.
-    let utime: u64 = fields.get(11).and_then(|s| s.parse().ok()).unwrap_or(0);
-    let stime: u64 = fields.get(12).and_then(|s| s.parse().ok()).unwrap_or(0);
-    (utime + stime).saturating_mul(10)
 }
 
 fn uuid_now() -> uuid::Uuid {

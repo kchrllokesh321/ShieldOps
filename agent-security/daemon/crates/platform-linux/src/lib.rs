@@ -14,7 +14,8 @@ pub use raw::{EVENT_SIZE, RawEvent, decode_event};
 
 #[cfg(target_os = "linux")]
 pub use linux::{
-    LinuxCollector, Probe, linux_argv, linux_cwd, linux_exe, linux_ppid, linux_start_time_ns, probe,
+    LinuxCollector, Probe, apply_engine_seccomp, linux_argv, linux_cwd, linux_exe, linux_ppid,
+    linux_start_time_ns, peer_uid, probe,
 };
 
 #[cfg(not(target_os = "linux"))]

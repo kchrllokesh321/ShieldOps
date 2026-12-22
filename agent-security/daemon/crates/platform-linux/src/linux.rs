@@ -447,6 +447,100 @@ fn pid_namespace_id() -> (u64, u64) {
     }
 }
 
+/// Drop syscalls the policy engine does not need. The collector does not call this.
+pub fn apply_engine_seccomp() -> Result<(), String> {
+    const DENY: &[u32] = &[
+        101, // ptrace
+        165, // mount
+        166, // umount2
+        167, // swapon
+        168, // swapoff
+        169, // reboot
+        175, // init_module
+        176, // delete_module
+        246, // kexec_load
+        298, // perf_event_open
+        304, // open_by_handle_at
+        311, // process_vm_writev
+        313, // finit_module
+        320, // kexec_file_load
+        321, // bpf
+        323, // userfaultfd
+    ];
+    unsafe {
+        if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+            return Err("PR_SET_NO_NEW_PRIVS failed".into());
+        }
+    }
+    let mut filter = Vec::with_capacity(DENY.len() + 4);
+    // Load architecture and refuse anything other than x86_64.
+    filter.push(stmt(0x20, 4));
+    filter.push(jump(0x15, 1, 0, 0xC000_003E));
+    filter.push(stmt(0x06, 0x8000_0000)); // SECCOMP_RET_KILL_PROCESS
+    filter.push(stmt(0x20, 0)); // load syscall number
+    for (index, nr) in DENY.iter().enumerate() {
+        let remaining = DENY.len() - index;
+        // If this syscall matches, skip the rest of the compares and the allow, then errno.
+        filter.push(jump(0x15, remaining as u8, 0, *nr));
+    }
+    filter.push(stmt(0x06, 0x7fff_0000)); // SECCOMP_RET_ALLOW
+    filter.push(stmt(0x06, 0x0005_0000 | libc::EPERM as u32)); // SECCOMP_RET_ERRNO
+    let prog = libc::sock_fprog {
+        len: filter.len() as u16,
+        filter: filter.as_mut_ptr(),
+    };
+    let rc = unsafe {
+        libc::prctl(
+            libc::PR_SET_SECCOMP,
+            libc::SECCOMP_MODE_FILTER as libc::c_ulong,
+            &prog as *const libc::sock_fprog as libc::c_ulong,
+            0,
+            0,
+        )
+    };
+    if rc != 0 {
+        return Err("seccomp filter was not installed".into());
+    }
+    Ok(())
+}
+
+fn stmt(code: u16, k: u32) -> libc::sock_filter {
+    libc::sock_filter {
+        code,
+        jt: 0,
+        jf: 0,
+        k,
+    }
+}
+
+fn jump(code: u16, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
+    libc::sock_filter { code, jt, jf, k }
+}
+
+/// UID of the process on the other end of a connected Unix socket.
+pub fn peer_uid(stream: &std::os::unix::net::UnixStream) -> Result<u32, String> {
+    use std::os::fd::AsRawFd;
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            &mut cred as *mut _ as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return Err("SO_PEERCRED failed".into());
+    }
+    Ok(cred.uid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

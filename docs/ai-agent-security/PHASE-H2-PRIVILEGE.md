@@ -1,0 +1,69 @@
+# Phase H2 — Privilege separation
+
+Status: implemented. Linux checks on this host passed. Windows code compiles
+for `x86_64-pc-windows-gnu`. Live Windows ETW was not run on this Linux host.
+Monitoring remains observation only. This phase does not add blocking, WFP, a
+backend, or a dashboard. Phase H3 has not started.
+
+## What changed
+
+- `monitor start` stays the supervisor. It starts a collector and a separate
+  engine.
+- The Linux collector stays root so it can attach eBPF. The engine runs as the
+  `shieldops` account with capabilities cleared, `no_new_privs`, and a seccomp
+  filter that denies `bpf`, `ptrace`, module load, and mount syscalls.
+- The Windows collector stays elevated so it can start the ETW session. The
+  engine runs as the local account `ShieldOpsEngine`, which is not an
+  Administrator. The account password is stored only in an administrator-owned
+  file under the state directory.
+- Collector and engine exchange length-prefixed JSON frames. A frame is at most
+  256 KiB, schema version 1, and unknown fields are rejected. Policy text is
+  not accepted on that channel.
+- Linux peers are checked with `SO_PEERCRED`. The engine accepts collector
+  frames only from uid 0. The administrator socket is `admin.sock` in the state
+  directory, mode `0600`.
+- Windows uses named pipes. The engine pipe accepts an administrator collector.
+  The administrator pipe accepts only SYSTEM and Administrators.
+- A bad frame closes that connection. Collection continues.
+- If the engine exits, status is no longer healthy.
+- The state directory stays administrator-owned and mode `0700` on Linux. When
+  the database shares a parent with the state directory or the policy, that
+  parent stays root-owned. It is group-writable only by `shieldops`, and the
+  sticky bit stops the engine from replacing root-owned entries.
+- Windows default paths are now
+  `C:\ProgramData\ShieldOps\Agent\state` and
+  `C:\ProgramData\ShieldOps\Agent\queue\queue.db`. The state directory must not
+  be the database directory.
+- An AppArmor profile for the engine is in
+  `agent-security/deploy/apparmor/shieldops-engine`. Loading it is an
+  administrator step. This host did not have AppArmor enabled, so the profile
+  was not loaded here. No SELinux module was built.
+
+`should_record()` and policy evaluation are unchanged. A missing parent stays
+unknown. An exited ancestor is not treated as `no_agent`.
+
+## Execution record
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all -- --check` | executed on the Linux host: passed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | executed on the Linux host: passed |
+| Windows GNU clippy for `platform-windows`, `agentctl`, and `queue` | executed on the Linux host: passed |
+| Windows GNU `monitor_windows` test binary | executed on the Linux host: linked |
+| `cargo test --workspace --locked` | executed on the Linux host as uid 1000: passed. Live eBPF cases skip unless the test process is root |
+| Linux `monitor_linux` as root | executed: 10 passed in 14.36s, including live collection, policy rollback, and the privilege-split checks |
+| Engine uid is not 0 and `CAP_BPF` is clear | executed in `privilege_split_security_checks` |
+| Unprivileged connect to `admin.sock` | executed: denied |
+| Oversized frame and a policy frame on the collector channel | executed: status stayed healthy |
+| Killing the engine | executed: `monitor status` exited 2 |
+| AppArmor profile load | not executed: AppArmor was not enabled on this host |
+| Elevated Windows start, status, stop, and live tests | not executed on this host |
+| Windows CI | not executed |
+
+## What this run does not show
+
+- A live Windows ETW session after the process split.
+- That `ShieldOpsEngine` can open the staged binary and the queue on the
+  Windows test machine.
+- That the AppArmor profile loads and confines the engine.
+- Enforcement. Observation mode still does not block.

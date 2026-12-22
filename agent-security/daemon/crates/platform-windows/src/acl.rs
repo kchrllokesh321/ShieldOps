@@ -61,7 +61,20 @@ pub fn protect_admin_path(path: &Path) -> Result<(), String> {
     admin_path_ok(path)
 }
 
+pub fn trusted_path_ok(path: &Path, allow_engine_write: bool) -> Result<(), String> {
+    let engine = if allow_engine_write {
+        crate::engine::engine_sid().ok()
+    } else {
+        None
+    };
+    path_ok(path, engine.as_deref())
+}
+
 pub fn admin_path_ok(path: &Path) -> Result<(), String> {
+    path_ok(path, None)
+}
+
+fn path_ok(path: &Path, engine: Option<&[u8]>) -> Result<(), String> {
     let wide = wide(path);
     unsafe {
         let mut owner = PSID::default();
@@ -86,7 +99,9 @@ pub fn admin_path_ok(path: &Path) -> Result<(), String> {
         let admin = well_known(WinBuiltinAdministratorsSid)?;
         let system = well_known(WinLocalSystemSid)?;
         let owner_ok = EqualSid(owner, PSID(admin.as_ptr() as *mut _)).is_ok()
-            || EqualSid(owner, PSID(system.as_ptr() as *mut _)).is_ok();
+            || EqualSid(owner, PSID(system.as_ptr() as *mut _)).is_ok()
+            || engine
+                .is_some_and(|engine| EqualSid(owner, PSID(engine.as_ptr() as *mut _)).is_ok());
         let mut problem = None;
         if !owner_ok {
             problem = Some(format!(
@@ -95,7 +110,7 @@ pub fn admin_path_ok(path: &Path) -> Result<(), String> {
             ));
         } else if dacl.is_null() {
             problem = Some(format!("{} has no DACL", path.display()));
-        } else if let Err(reason) = dacl_grants_write(dacl, &admin, &system) {
+        } else if let Err(reason) = dacl_grants_write(dacl, &admin, &system, engine) {
             problem = Some(format!("{} {reason}", path.display()));
         }
         let _ = LocalFree(Some(HLOCAL(descriptor.0)));
@@ -106,7 +121,12 @@ pub fn admin_path_ok(path: &Path) -> Result<(), String> {
     }
 }
 
-unsafe fn dacl_grants_write(dacl: *mut ACL, admin: &[u8], system: &[u8]) -> Result<(), String> {
+unsafe fn dacl_grants_write(
+    dacl: *mut ACL,
+    admin: &[u8],
+    system: &[u8],
+    engine: Option<&[u8]>,
+) -> Result<(), String> {
     let mut info = ACL_SIZE_INFORMATION::default();
     unsafe {
         GetAclInformation(
@@ -129,7 +149,9 @@ unsafe fn dacl_grants_write(dacl: *mut ACL, admin: &[u8], system: &[u8]) -> Resu
             }
             let sid = PSID(&allowed.SidStart as *const u32 as *mut _);
             let trusted = EqualSid(sid, PSID(admin.as_ptr() as *mut _)).is_ok()
-                || EqualSid(sid, PSID(system.as_ptr() as *mut _)).is_ok();
+                || EqualSid(sid, PSID(system.as_ptr() as *mut _)).is_ok()
+                || engine
+                    .is_some_and(|engine| EqualSid(sid, PSID(engine.as_ptr() as *mut _)).is_ok());
             if !trusted {
                 return Err("grants write access to a non-administrator".into());
             }
@@ -206,6 +228,86 @@ fn explicit(sid: &[u8], directory: bool) -> EXPLICIT_ACCESS_W {
             ..Default::default()
         },
     }
+}
+
+/// Add one allow ACE for the engine account. Existing administrator ACEs stay.
+pub fn grant_engine_ace(path: &Path, mask: u32, inherit: bool) -> Result<(), String> {
+    let sid = crate::engine::engine_sid()?;
+    let wide = wide(path);
+    unsafe {
+        enable_owner_privileges()?;
+        let mut old_dacl: *mut ACL = std::ptr::null_mut();
+        let mut descriptor = windows::Win32::Security::PSECURITY_DESCRIPTOR::default();
+        let status = GetNamedSecurityInfoW(
+            PCWSTR(wide.as_ptr()),
+            SE_FILE_OBJECT,
+            OBJECT_SECURITY_INFORMATION(DACL_SECURITY_INFORMATION.0),
+            None,
+            None,
+            Some(&mut old_dacl),
+            None,
+            &mut descriptor,
+        );
+        if status.0 != 0 {
+            return Err(format!("cannot read DACL for {}", path.display()));
+        }
+        let entry = EXPLICIT_ACCESS_W {
+            grfAccessPermissions: mask,
+            grfAccessMode: SET_ACCESS,
+            grfInheritance: if inherit {
+                SUB_CONTAINERS_AND_OBJECTS_INHERIT
+            } else {
+                windows::Win32::Security::ACE_FLAGS(0)
+            },
+            Trustee: TRUSTEE_W {
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: windows::Win32::Security::Authorization::TRUSTEE_IS_USER,
+                ptstrName: windows::core::PWSTR(sid.as_ptr() as *mut u16),
+                ..Default::default()
+            },
+        };
+        let mut acl = std::ptr::null_mut();
+        let set = SetEntriesInAclW(Some(&[entry]), Some(old_dacl), &mut acl);
+        if set.0 != 0 {
+            let _ = LocalFree(Some(HLOCAL(descriptor.0)));
+            return Err(format!("SetEntriesInAclW failed: {}", set.0));
+        }
+        let applied = SetNamedSecurityInfoW(
+            PCWSTR(wide.as_ptr()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(acl),
+            None,
+        );
+        let _ = LocalFree(Some(HLOCAL(acl as *mut _)));
+        let _ = LocalFree(Some(HLOCAL(descriptor.0)));
+        if applied.0 != 0 {
+            return Err(format!("SetNamedSecurityInfoW failed: {}", applied.0));
+        }
+    }
+    Ok(())
+}
+
+pub fn grant_engine_access(state_dir: &Path, db: &Path, policy: &Path) -> Result<(), String> {
+    const READ_EXECUTE: u32 = 0x0012_00A9;
+    const DB_DIR_SHARED: u32 = 0x0012_00A3; // read, traverse, add file; no delete-child
+    const MODIFY: u32 = 0x0013_01BF;
+    grant_engine_ace(state_dir, READ_EXECUTE, true)?;
+    if let Some(parent) = policy.parent() {
+        grant_engine_ace(parent, READ_EXECUTE, false)?;
+    }
+    grant_engine_ace(policy, READ_EXECUTE, false)?;
+    let db_dir = db.parent().unwrap_or(db);
+    let shared = state_dir.starts_with(db_dir) || policy.starts_with(db_dir);
+    grant_engine_ace(db_dir, if shared { DB_DIR_SHARED } else { MODIFY }, true)?;
+    if db.exists() {
+        grant_engine_ace(db, MODIFY, false)?;
+    }
+    trusted_path_ok(state_dir, false)?;
+    trusted_path_ok(db_dir, true)?;
+    Ok(())
 }
 
 fn wide(path: &Path) -> Vec<u16> {

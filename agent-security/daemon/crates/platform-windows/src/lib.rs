@@ -21,9 +21,13 @@ pub mod queue;
 #[cfg(windows)]
 mod acl;
 #[cfg(windows)]
+mod engine;
+#[cfg(windows)]
 mod etw;
 #[cfg(windows)]
 mod host;
+#[cfg(windows)]
+mod pipe;
 
 pub use health::{SourceHealth, SourceState};
 pub use normalize::{NormalizeReject, Observation, normalize, normalize_observation};
@@ -121,6 +125,44 @@ pub fn protect_admin_path(path: &std::path::Path) -> Result<(), String> {
 pub fn admin_path_ok(path: &std::path::Path) -> Result<(), String> {
     acl::admin_path_ok(path)
 }
+
+#[cfg(windows)]
+pub fn trusted_path_ok(path: &std::path::Path, allow_engine_write: bool) -> Result<(), String> {
+    acl::trusted_path_ok(path, allow_engine_write)
+}
+
+#[cfg(windows)]
+pub fn ensure_engine_account(state_dir: &std::path::Path) -> Result<(), String> {
+    engine::ensure_engine_account(state_dir)
+}
+
+#[cfg(windows)]
+pub fn grant_engine_access(
+    state_dir: &std::path::Path,
+    db: &std::path::Path,
+    policy: &std::path::Path,
+) -> Result<(), String> {
+    acl::grant_engine_access(state_dir, db, policy)
+}
+
+#[cfg(windows)]
+pub fn stage_engine_executable(state_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    engine::stage_engine_executable(state_dir)
+}
+
+#[cfg(windows)]
+pub fn engine_command(
+    exe: &std::path::Path,
+    state_dir: &std::path::Path,
+) -> Result<std::process::Command, String> {
+    engine::engine_command(exe, state_dir)
+}
+
+#[cfg(windows)]
+pub use engine::{EngineChild, process_is_administrator, spawn_engine};
+
+#[cfg(windows)]
+pub use pipe::{PipeStream, connect_client, create_server, pipe_name};
 
 #[cfg(windows)]
 pub fn process_cpu_ms() -> u64 {
