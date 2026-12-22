@@ -9,9 +9,10 @@ use windows::Win32::Security::Authorization::{
     SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
 };
 use windows::Win32::Security::{
-    ACE_FLAGS, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, CreateWellKnownSid,
-    DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation, INHERIT_ONLY_ACE,
-    OBJECT_INHERIT_ACE, OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+    ACCESS_ALLOWED_ACE, ACE_FLAGS, ACE_HEADER, ACL, ACL_REVISION, ACL_SIZE_INFORMATION,
+    AclSizeInformation, AddAccessAllowedAceEx, AddAce, CreateWellKnownSid,
+    DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation, GetLengthSid, INHERIT_ONLY_ACE,
+    InitializeAcl, OBJECT_INHERIT_ACE, OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
     PROTECTED_DACL_SECURITY_INFORMATION, PSID, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
     WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
@@ -243,12 +244,99 @@ pub fn grant_engine_ace(path: &Path, mask: u32, inherit: bool) -> Result<(), Str
 
 /// Let files created later in this directory inherit engine access.
 /// Subdirectories do not inherit it, so a sibling state directory stays closed.
+/// This ACE is appended. `SET_ACCESS` would replace the engine's directory ACE,
+/// and an inherit-only ACE does not let the engine open the directory.
 pub fn grant_engine_file_inherit(path: &Path, mask: u32) -> Result<(), String> {
-    grant_engine_ace_with(
+    append_engine_ace(
         path,
         mask,
         ACE_FLAGS(OBJECT_INHERIT_ACE.0 | INHERIT_ONLY_ACE.0),
     )
+}
+
+fn append_engine_ace(path: &Path, mask: u32, inheritance: ACE_FLAGS) -> Result<(), String> {
+    let sid = crate::engine::engine_sid()?;
+    let wide = wide(path);
+    unsafe {
+        enable_owner_privileges()?;
+        let mut old_dacl: *mut ACL = std::ptr::null_mut();
+        let mut descriptor = windows::Win32::Security::PSECURITY_DESCRIPTOR::default();
+        let status = GetNamedSecurityInfoW(
+            PCWSTR(wide.as_ptr()),
+            SE_FILE_OBJECT,
+            OBJECT_SECURITY_INFORMATION(DACL_SECURITY_INFORMATION.0),
+            None,
+            None,
+            Some(&mut old_dacl),
+            None,
+            &mut descriptor,
+        );
+        if status.0 != 0 {
+            return Err(format!("cannot read DACL for {}", path.display()));
+        }
+        let mut info = ACL_SIZE_INFORMATION::default();
+        if !old_dacl.is_null() {
+            GetAclInformation(
+                old_dacl,
+                &mut info as *mut _ as *mut _,
+                std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+                AclSizeInformation,
+            )
+            .map_err(|e| format!("GetAclInformation failed: {e}"))?;
+        }
+        let sid_len = GetLengthSid(PSID(sid.as_ptr() as *mut _));
+        let ace_len = std::mem::size_of::<ACCESS_ALLOWED_ACE>() - std::mem::size_of::<u32>()
+            + sid_len as usize;
+        let new_len = info.AclBytesInUse as usize + ace_len;
+        let mut buffer = vec![0u8; new_len.max(std::mem::size_of::<ACL>())];
+        let new_acl = buffer.as_mut_ptr().cast::<ACL>();
+        let built = (|| {
+            InitializeAcl(new_acl, buffer.len() as u32, ACL_REVISION)
+                .map_err(|e| format!("InitializeAcl failed: {e}"))?;
+            if !old_dacl.is_null() {
+                for index in 0..info.AceCount {
+                    let mut ace = std::ptr::null_mut();
+                    GetAce(old_dacl, index, &mut ace).map_err(|e| format!("GetAce failed: {e}"))?;
+                    let header = &*(ace as *const ACE_HEADER);
+                    AddAce(
+                        new_acl,
+                        ACL_REVISION,
+                        u32::MAX,
+                        ace,
+                        u32::from(header.AceSize),
+                    )
+                    .map_err(|e| format!("AddAce failed: {e}"))?;
+                }
+            }
+            AddAccessAllowedAceEx(
+                new_acl,
+                ACL_REVISION,
+                inheritance,
+                mask,
+                PSID(sid.as_ptr() as *mut _),
+            )
+            .map_err(|e| format!("AddAccessAllowedAceEx failed: {e}"))?;
+            Ok(())
+        })();
+        if let Err(reason) = built {
+            let _ = LocalFree(Some(HLOCAL(descriptor.0)));
+            return Err(reason);
+        }
+        let applied = SetNamedSecurityInfoW(
+            PCWSTR(wide.as_ptr()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(new_acl),
+            None,
+        );
+        let _ = LocalFree(Some(HLOCAL(descriptor.0)));
+        if applied.0 != 0 {
+            return Err(format!("SetNamedSecurityInfoW failed: {}", applied.0));
+        }
+    }
+    Ok(())
 }
 
 fn grant_engine_ace_with(path: &Path, mask: u32, inheritance: ACE_FLAGS) -> Result<(), String> {
@@ -330,6 +418,9 @@ pub fn grant_engine_access(state_dir: &Path, db: &Path, policy: &Path) -> Result
         grant_engine_file_inherit(db_dir, MODIFY)?;
     } else {
         grant_engine_ace(db_dir, MODIFY, true)?;
+    }
+    if !db.exists() {
+        std::fs::File::create(db).map_err(|e| format!("cannot create {}: {e}", db.display()))?;
     }
     for path in [db.to_path_buf(), sidecar(db, "-wal"), sidecar(db, "-shm")] {
         if path.exists() {

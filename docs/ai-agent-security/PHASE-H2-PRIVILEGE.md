@@ -70,6 +70,9 @@ unknown. An exited ancestor is not treated as `no_agent`.
 | Windows pull of `ccfa525` | executed: pull succeeded. `cargo build` failed because `shieldops-agent.exe` was locked. The following start used the previous binary and failed with a sharing violation |
 | Windows process cleanup | executed: leftover engine pid 26112 and `target\debug\shieldops-agent.exe` pid 27120 were terminated. The checkout was still `ccfa525` |
 | Windows `monitor_windows` tests on `ccfa525` | executed: 5 passed, 3 failed. Live cases reported `engine exited before the collector channel was ready` |
+| Windows pull of `1f09cb1` | executed: checkout reached `1f09cb1` and `cargo build` succeeded |
+| Windows `monitor_windows` tests on `1f09cb1` | executed: 5 passed, 3 failed. Engine exited (2) because SQLite could not open the test queue: `unable to open database file` |
+| Fix so the shared queue directory keeps the engine directory ACE | compiled on the Linux host. Windows retest is not recorded yet |
 
 ## What this run does not show
 
