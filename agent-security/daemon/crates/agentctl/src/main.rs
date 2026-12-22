@@ -31,6 +31,8 @@ mod monitor_windows;
 mod pipeline;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod privilege;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod trust;
 
 const BUILTIN_CATALOG: &str = include_str!("../../../../policies/agent-catalog.yaml");
 
@@ -61,6 +63,12 @@ enum Command {
     /// Start, stop and inspect live monitoring (observation only).
     #[command(subcommand)]
     Monitor(MonitorCmd),
+    /// Initialize trust, sign policy, and manage keys.
+    #[command(subcommand)]
+    Trust(TrustCmd),
+    /// Export and verify a device-signed audit chain head.
+    #[command(subcommand)]
+    Audit(AuditCmd),
 }
 
 #[derive(Subcommand)]
@@ -77,6 +85,9 @@ enum MonitorCmd {
         state_dir: Option<PathBuf>,
         #[arg(long)]
         catalog: Option<PathBuf>,
+        /// Pinned keys and device identity. Defaults to the install trust directory.
+        #[arg(long)]
+        trust_dir: Option<PathBuf>,
         /// Stop automatically after this many seconds. Useful for tests.
         #[arg(long)]
         duration_secs: Option<u64>,
@@ -121,6 +132,77 @@ enum MonitorCmd {
         state_dir: PathBuf,
         #[arg(long)]
         catalog: Option<PathBuf>,
+        #[arg(long)]
+        trust_dir: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum TrustCmd {
+    /// Create the offline root, policy key, and device key.
+    Init {
+        #[arg(long)]
+        trust_dir: Option<PathBuf>,
+    },
+    /// Sign a policy file with the current policy key.
+    SignPolicy {
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long)]
+        trust_dir: Option<PathBuf>,
+        #[arg(long)]
+        expires_at: Option<String>,
+        #[arg(long)]
+        target: Option<String>,
+    },
+    /// Verify a policy signature against the pinned key.
+    VerifyPolicy {
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long)]
+        trust_dir: Option<PathBuf>,
+    },
+    /// Replace the policy signing key. The new delegation is signed by the root.
+    Rotate {
+        #[arg(long)]
+        trust_dir: Option<PathBuf>,
+    },
+    /// Add a policy key to the root-signed revocation list.
+    Revoke {
+        #[arg(long)]
+        key_id: String,
+        #[arg(long)]
+        trust_dir: Option<PathBuf>,
+    },
+    /// Print whether the pinned policy key is still trusted.
+    Status {
+        #[arg(long)]
+        trust_dir: Option<PathBuf>,
+    },
+    /// Print the device id and public key. The private key is not printed.
+    Identity {
+        #[arg(long)]
+        trust_dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum AuditCmd {
+    /// Sign the current chain head with the device key.
+    ExportHead {
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long)]
+        trust_dir: Option<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Verify a signed chain head against the pinned device public key.
+    VerifyHead {
+        #[arg(long)]
+        head: PathBuf,
+        #[arg(long)]
+        trust_dir: Option<PathBuf>,
     },
 }
 
@@ -134,6 +216,15 @@ enum PolicyCmd {
     },
     /// Evaluate a policy against newline-delimited JSON events, offline.
     Evaluate(EvaluateArgs),
+    /// Install a signed policy. This is the local stand-in for a backend delivery.
+    Install {
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long)]
+        trust_dir: Option<PathBuf>,
+    },
 }
 
 #[derive(Args)]
@@ -231,6 +322,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Command::Policy(PolicyCmd::Validate { file, target_os }) => validate(&file, target_os),
         Command::Policy(PolicyCmd::Evaluate(args)) => evaluate(args),
+        Command::Policy(PolicyCmd::Install {
+            policy,
+            db,
+            trust_dir,
+        }) => trust_install(&policy, &db, trust_dir),
+        Command::Trust(cmd) => trust_cmd(cmd),
+        Command::Audit(cmd) => audit_cmd(cmd),
         Command::Catalog(CatalogCmd::Check { file }) => {
             let c = load_catalog(file.as_deref())?;
             println!("catalog OK: {} agents", c.agents.len());
@@ -284,6 +382,7 @@ fn monitor_cmd(cmd: MonitorCmd) -> Result<ExitCode> {
                 db,
                 state_dir,
                 catalog,
+                trust_dir,
                 duration_secs,
                 foreground,
             } => monitor::start(monitor::MonitorOpts {
@@ -291,6 +390,7 @@ fn monitor_cmd(cmd: MonitorCmd) -> Result<ExitCode> {
                 db: db.unwrap_or_else(integrity::default_db),
                 state_dir: state_dir.unwrap_or_else(integrity::default_state_dir),
                 catalog,
+                trust_dir: trust_dir.unwrap_or_else(integrity::default_trust_dir),
                 duration: duration_secs.map(Duration::from_secs),
                 foreground,
             }),
@@ -311,7 +411,8 @@ fn monitor_cmd(cmd: MonitorCmd) -> Result<ExitCode> {
                 db,
                 state_dir,
                 catalog,
-            } => monitor::engine(&policy, &db, &state_dir, catalog.as_deref()),
+                trust_dir,
+            } => monitor::engine(&policy, &db, &state_dir, catalog.as_deref(), &trust_dir),
         }
     }
     #[cfg(target_os = "windows")]
@@ -323,6 +424,7 @@ fn monitor_cmd(cmd: MonitorCmd) -> Result<ExitCode> {
                 db,
                 state_dir,
                 catalog,
+                trust_dir,
                 duration_secs,
                 foreground,
             } => monitor_windows::start(monitor_windows::MonitorOpts {
@@ -330,6 +432,7 @@ fn monitor_cmd(cmd: MonitorCmd) -> Result<ExitCode> {
                 db: db.unwrap_or_else(integrity::default_db),
                 state_dir: state_dir.unwrap_or_else(integrity::default_state_dir),
                 catalog,
+                trust_dir: trust_dir.unwrap_or_else(integrity::default_trust_dir),
                 duration: duration_secs.map(Duration::from_secs),
                 foreground,
             }),
@@ -350,7 +453,84 @@ fn monitor_cmd(cmd: MonitorCmd) -> Result<ExitCode> {
                 db,
                 state_dir,
                 catalog,
-            } => monitor_windows::engine(&policy, &db, &state_dir, catalog.as_deref()),
+                trust_dir,
+            } => monitor_windows::engine(&policy, &db, &state_dir, catalog.as_deref(), &trust_dir),
+        }
+    }
+}
+
+fn trust_dir_or_default(trust_dir: Option<PathBuf>) -> Result<PathBuf> {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        Ok(trust_dir.unwrap_or_else(integrity::default_trust_dir))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        trust_dir.context("trust directory is required on this operating system")
+    }
+}
+
+fn trust_install(policy: &Path, db: &Path, trust_dir: Option<PathBuf>) -> Result<ExitCode> {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        trust::install(policy, &trust_dir_or_default(trust_dir)?, db)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (policy, db, trust_dir);
+        bail!("signed policy install is implemented on Linux and Windows");
+    }
+}
+
+fn trust_cmd(cmd: TrustCmd) -> Result<ExitCode> {
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = cmd;
+        bail!("trust commands are implemented on Linux and Windows");
+    }
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        match cmd {
+            TrustCmd::Init { trust_dir } => trust::init(&trust_dir_or_default(trust_dir)?),
+            TrustCmd::SignPolicy {
+                policy,
+                trust_dir,
+                expires_at,
+                target,
+            } => trust::sign_policy(
+                &policy,
+                &trust_dir_or_default(trust_dir)?,
+                expires_at.as_deref(),
+                target.as_deref(),
+            ),
+            TrustCmd::VerifyPolicy { policy, trust_dir } => {
+                trust::verify_policy_cmd(&policy, &trust_dir_or_default(trust_dir)?)
+            }
+            TrustCmd::Rotate { trust_dir } => trust::rotate(&trust_dir_or_default(trust_dir)?),
+            TrustCmd::Revoke { key_id, trust_dir } => {
+                trust::revoke(&trust_dir_or_default(trust_dir)?, &key_id)
+            }
+            TrustCmd::Status { trust_dir } => trust::status(&trust_dir_or_default(trust_dir)?),
+            TrustCmd::Identity { trust_dir } => trust::identity(&trust_dir_or_default(trust_dir)?),
+        }
+    }
+}
+
+fn audit_cmd(cmd: AuditCmd) -> Result<ExitCode> {
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = cmd;
+        bail!("audit export is implemented on Linux and Windows");
+    }
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        match cmd {
+            AuditCmd::ExportHead { db, trust_dir, out } => {
+                trust::export_head(&db, &trust_dir_or_default(trust_dir)?, &out)
+            }
+            AuditCmd::VerifyHead { head, trust_dir } => {
+                trust::verify_head(&head, &trust_dir_or_default(trust_dir)?)
+            }
         }
     }
 }

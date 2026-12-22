@@ -21,6 +21,8 @@ pub mod queue;
 #[cfg(windows)]
 mod acl;
 #[cfg(windows)]
+mod dpapi;
+#[cfg(windows)]
 mod engine;
 #[cfg(windows)]
 mod etw;
@@ -137,8 +139,24 @@ pub fn ensure_engine_account(state_dir: &std::path::Path) -> Result<(), String> 
 }
 
 #[cfg(windows)]
+pub fn protect_machine(plain: &[u8]) -> Result<Vec<u8>, String> {
+    dpapi::protect(plain)
+}
+
+#[cfg(windows)]
+pub fn unprotect_machine(blob: &[u8]) -> Result<Vec<u8>, String> {
+    dpapi::unprotect(blob)
+}
+
+#[cfg(windows)]
 pub fn grant_engine_read(path: &std::path::Path) -> Result<(), String> {
     acl::grant_engine_read(path)
+}
+
+#[cfg(windows)]
+pub fn grant_engine_traverse(path: &std::path::Path) -> Result<(), String> {
+    const READ_EXECUTE: u32 = 0x0012_00A9;
+    acl::grant_engine_ace(path, READ_EXECUTE, false)
 }
 
 #[cfg(windows)]

@@ -18,6 +18,17 @@ pub fn default_state_dir() -> PathBuf {
     }
 }
 
+pub fn default_trust_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        PathBuf::from(r"C:\ProgramData\ShieldOps\Agent\trust")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        PathBuf::from("/var/lib/shieldops-agent/trust")
+    }
+}
+
 pub fn default_db() -> PathBuf {
     #[cfg(target_os = "windows")]
     {

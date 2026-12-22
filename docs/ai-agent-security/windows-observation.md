@@ -91,6 +91,8 @@ cargo build -p agentctl
 New-Item -ItemType Directory -Force -Path C:\ProgramData\ShieldOps\Agent\state | Out-Null
 New-Item -ItemType Directory -Force -Path C:\ProgramData\ShieldOps\Agent\queue | Out-Null
 Copy-Item ..\policies\examples\protect-secrets.yaml C:\ProgramData\ShieldOps\Agent\policy.yaml
+.\target\debug\shieldops-agent.exe trust init
+.\target\debug\shieldops-agent.exe trust sign-policy --policy C:\ProgramData\ShieldOps\Agent\policy.yaml
 
 .\target\debug\shieldops-agent.exe monitor start `
   --policy C:\ProgramData\ShieldOps\Agent\policy.yaml `

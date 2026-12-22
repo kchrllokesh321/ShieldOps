@@ -36,7 +36,32 @@ fn policy_version(dir: &Path, version: u64) -> PathBuf {
         "schema_version: 1\npolicy_id: live-test\nversion: {version}\nmode: enforce\nrules:\n  - id: cred\n    subjects: {{ agents: [\"*\"] }}\n    actions: [file.read]\n    objects: {{ paths: [\"/tmp/shieldops-live-test/.ssh/**\"] }}\n    effect: deny\n    severity: HIGH\n  - id: net\n    subjects: {{ agents: [\"*\"] }}\n    actions: [net.connect]\n    objects: {{ cidrs: [\"1.1.1.1/32\"], ports: [443] }}\n    effect: alert\n    severity: MEDIUM\n"
     );
     fs::write(&path, body).expect("policy");
+    sign(dir, &path);
     path
+}
+
+fn trust_dir(dir: &Path) -> PathBuf {
+    dir.join("trust")
+}
+
+fn sign(dir: &Path, policy: &Path) {
+    let trust = trust_dir(dir);
+    if !trust.join("root.pub").exists() {
+        let init = bin()
+            .args(["trust", "init", "--trust-dir"])
+            .arg(&trust)
+            .output()
+            .expect("trust init");
+        assert!(init.status.success(), "{}", stderr(&init));
+    }
+    let signed = bin()
+        .args(["trust", "sign-policy", "--policy"])
+        .arg(policy)
+        .args(["--trust-dir"])
+        .arg(&trust)
+        .output()
+        .expect("sign");
+    assert!(signed.status.success(), "{}", stderr(&signed));
 }
 
 #[test]
@@ -54,6 +79,8 @@ fn unprivileged_start_fails_without_crashing() {
             policy(&dir).to_str().expect("test"),
             "--db",
             dir.join("q.db").to_str().expect("test"),
+            "--trust-dir",
+            trust_dir(&dir).to_str().expect("trust"),
             "--state-dir",
             dir.to_str().expect("test"),
             "--duration-secs",
@@ -198,6 +225,8 @@ fn root_refuses_temporary_paths_and_keeps_the_accepted_policy() {
             policy(&temp).to_str().expect("policy"),
             "--db",
             temp.join("q.db").to_str().expect("db"),
+            "--trust-dir",
+            trust_dir(&temp).to_str().expect("trust"),
             "--state-dir",
             temp.to_str().expect("state"),
             "--duration-secs",
@@ -226,6 +255,8 @@ fn root_refuses_temporary_paths_and_keeps_the_accepted_policy() {
             newer.to_str().expect("policy"),
             "--db",
             db.to_str().expect("db"),
+            "--trust-dir",
+            trust_dir(&dir).to_str().expect("trust"),
             "--state-dir",
             state.to_str().expect("state"),
             "--duration-secs",
@@ -245,6 +276,8 @@ fn root_refuses_temporary_paths_and_keeps_the_accepted_policy() {
             older.to_str().expect("policy"),
             "--db",
             db.to_str().expect("db"),
+            "--trust-dir",
+            trust_dir(&dir).to_str().expect("trust"),
             "--state-dir",
             state.to_str().expect("state"),
             "--duration-secs",
@@ -302,6 +335,8 @@ fn privilege_split_security_checks() {
             policy(&dir).to_str().expect("policy"),
             "--db",
             db.to_str().expect("db"),
+            "--trust-dir",
+            trust_dir(&dir).to_str().expect("trust"),
             "--state-dir",
             state.to_str().expect("state"),
             "--duration-secs",
@@ -465,6 +500,8 @@ fn live_agent_file_network_child_redaction_and_audit() {
             policy(&dir).to_str().expect("test"),
             "--db",
             db.to_str().expect("test"),
+            "--trust-dir",
+            trust_dir(&dir).to_str().expect("trust"),
             "--state-dir",
             state.to_str().expect("test"),
             "--duration-secs",

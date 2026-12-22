@@ -2,8 +2,8 @@
 //! never installs a blocking hook. Events are redacted before they are evaluated
 //! or stored.
 
+use crate::load_catalog;
 use crate::pipeline::{PipelineStats, diagnostics_json, evaluate_and_record};
-use crate::{load_catalog, load_policy};
 use anyhow::{Context, Result, bail};
 use attribution::{ProcInfo, ProcessTable};
 use events::{EventKind, Object};
@@ -25,6 +25,7 @@ pub struct MonitorOpts {
     pub db: PathBuf,
     pub state_dir: PathBuf,
     pub catalog: Option<PathBuf>,
+    pub trust_dir: PathBuf,
     pub duration: Option<Duration>,
     pub foreground: bool,
 }
@@ -151,6 +152,18 @@ pub fn status(state_dir: &Path) -> Result<ExitCode> {
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(ExitCode::from(2));
     }
+    if let Some(db) = value.get("db").and_then(|v| v.as_str())
+        && let Some(reason) = crate::trust::sidecar_untrusted(Path::new(db))
+    {
+        value["trusted"] = serde_json::json!(false);
+        value["error"] = serde_json::json!(reason);
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(ExitCode::from(2));
+    }
+    if value.get("trusted").and_then(|v| v.as_bool()) == Some(false) {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(ExitCode::from(2));
+    }
     print!("{text}");
     if !text.ends_with('\n') {
         println!();
@@ -182,7 +195,9 @@ fn start_detached(opts: &MonitorOpts) -> Result<ExitCode> {
         .arg("--db")
         .arg(&opts.db)
         .arg("--state-dir")
-        .arg(&opts.state_dir);
+        .arg(&opts.state_dir)
+        .arg("--trust-dir")
+        .arg(&opts.trust_dir);
     if let Some(c) = &opts.catalog {
         cmd.arg("--catalog").arg(c);
     }
@@ -239,6 +254,7 @@ fn run_foreground(opts: MonitorOpts) -> Result<ExitCode> {
     crate::integrity::refuse_temp_path(&opts.state_dir, "state directory")?;
     crate::integrity::refuse_temp_path(&opts.db, "database")?;
     crate::integrity::refuse_temp_path(&opts.policy, "policy")?;
+    crate::integrity::refuse_temp_path(&opts.trust_dir, "trust directory")?;
     if !platform_windows::probe().elevated {
         bail!(
             "monitor start needs an elevated administrator token so the collector and engine can be separated"
@@ -254,8 +270,11 @@ fn run_foreground(opts: MonitorOpts) -> Result<ExitCode> {
         platform_windows::protect_admin_path(&opts.db).map_err(|e| anyhow::anyhow!("{e}"))?;
     }
     crate::privilege::ensure_engine_account(&opts.state_dir)?;
+    platform_windows::protect_admin_path(&opts.trust_dir).map_err(|e| anyhow::anyhow!("{e}"))?;
     crate::privilege::grant_engine_access(&opts.state_dir, &opts.db, &opts.policy)?;
+    crate::privilege::grant_engine_trust_read(&opts.trust_dir)?;
     crate::integrity::refuse_untrusted_paths(&opts.state_dir, &opts.db, &opts.policy)?;
+    crate::trust::preflight(&opts.policy, &opts.trust_dir, &opts.db)?;
     fs::write(
         opts.state_dir.join("monitor.pid"),
         format!("{}\n", std::process::id()),
@@ -280,6 +299,8 @@ fn spawn_roles(opts: &MonitorOpts, probe: &platform_windows::Probe) -> Result<Ex
         opts.db.display().to_string(),
         "--state-dir".into(),
         opts.state_dir.display().to_string(),
+        "--trust-dir".into(),
+        opts.trust_dir.display().to_string(),
     ];
     if let Some(catalog) = &opts.catalog {
         args.push("--catalog".into());
@@ -332,6 +353,9 @@ fn spawn_roles(opts: &MonitorOpts, probe: &platform_windows::Probe) -> Result<Ex
                 "enforcement": "unavailable",
                 "lost": health.lost,
                 "events_seen": health.seen,
+                "trusted": crate::trust::sidecar_untrusted(&opts.db).is_none(),
+                "db": opts.db,
+                "trust_dir": opts.trust_dir,
                 "probe": probe,
                 "sources": {"healthy": health.healthy},
                 "note": "Observation only. Collector and engine are separate processes.",
@@ -387,8 +411,9 @@ pub fn engine(
     db: &Path,
     state_dir: &Path,
     catalog: Option<&Path>,
+    trust_dir: &Path,
 ) -> Result<ExitCode> {
-    let result = engine_run(policy, db, state_dir, catalog);
+    let result = engine_run(policy, db, state_dir, catalog, trust_dir);
     if let Err(err) = &result {
         let _ = fs::write(engine_log_path(db), format!("{err:#}\n"));
     }
@@ -400,8 +425,10 @@ fn engine_run(
     db: &Path,
     state_dir: &Path,
     catalog: Option<&Path>,
+    trust_dir: &Path,
 ) -> Result<ExitCode> {
-    let mut bundle = load_policy(policy)?;
+    let live = crate::trust::load_live_policy(policy, trust_dir, db)?;
+    let mut bundle = live.bundle;
     bundle.mode = Mode::Observe;
     let mut table = ProcessTable::new(load_catalog(catalog)?);
     let snapshot = seed_processes();
@@ -423,6 +450,7 @@ fn engine_run(
     let mut queue = Queue::open(db, QueueConfig::default())
         .with_context(|| format!("opening {}", db.display()))?;
     bundle = crate::accept_or_keep(&mut queue, bundle)?;
+    crate::trust::note_accepted(db, &bundle, live.verified)?;
     let engine = Engine::new(&bundle, TargetOs::Windows)?;
     queue.audit(
         "monitor.started",

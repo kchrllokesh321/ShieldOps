@@ -75,6 +75,43 @@ pub fn ensure_engine_account(state_dir: &Path) -> Result<()> {
     }
 }
 
+/// Let the engine read pinned public trust files. Private keys stay unreadable.
+pub fn grant_engine_trust_read(trust_dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let gid = engine_gid().context("shieldops group is missing")?;
+        if trust_dir.exists() {
+            std::fs::set_permissions(trust_dir, std::fs::Permissions::from_mode(0o755))?;
+            chown(trust_dir, 0, gid)?;
+        }
+        for name in crate::trust::public_files() {
+            let path = trust_dir.join(name);
+            if path.exists() {
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
+                chown(&path, 0, gid)?;
+            }
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        platform_windows::grant_engine_traverse(trust_dir).map_err(|e| anyhow::anyhow!("{e}"))?;
+        for name in crate::trust::public_files() {
+            let path = trust_dir.join(name);
+            if path.exists() {
+                platform_windows::grant_engine_read(&path).map_err(|e| anyhow::anyhow!("{e}"))?;
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = trust_dir;
+        Ok(())
+    }
+}
+
 /// Let the engine read a root-owned policy and write the queue, without giving
 /// it write access to the state directory.
 pub fn grant_engine_access(state_dir: &Path, db: &Path, policy: &Path) -> Result<()> {

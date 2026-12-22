@@ -20,8 +20,14 @@ queue.workspace = true
 platform.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_norway.workspace = true
+sha2.workspace = true
 clap.workspace = true
 anyhow.workspace = true
+ed25519-dalek.workspace = true
+rand_core.workspace = true
+hex.workspace = true
+jiff.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 platform-linux.workspace = true
@@ -38,6 +44,7 @@ events.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 rusqlite.workspace = true
+serde_json.workspace = true
 attribution.workspace = true
 queue.workspace = true
 platform-windows.workspace = true

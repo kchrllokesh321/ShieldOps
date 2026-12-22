@@ -78,8 +78,24 @@ pub struct PolicyBundle {
     pub description: Option<String>,
     #[serde(default)]
     pub mode: Mode,
+    /// RFC 3339 expiry. A live monitor rejects the bundle after this time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    /// Device ids this bundle may be installed on. `"*"` matches any device.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<PolicySignature>,
     #[serde(default)]
     pub rules: Vec<Rule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicySignature {
+    pub key_id: String,
+    pub alg: String,
+    pub sig: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -255,8 +271,18 @@ impl PolicyBundle {
             version: 0,
             description: Some("Observation only; no policy received yet".into()),
             mode: Mode::Observe,
+            expires_at: None,
+            targets: Vec::new(),
+            signature: None,
             rules: Vec::new(),
         }
+    }
+
+    /// Bytes covered by the policy signature. The signature field itself is excluded.
+    pub fn signing_bytes(&self) -> Vec<u8> {
+        let mut copy = self.clone();
+        copy.signature = None;
+        serde_json::to_vec(&copy).expect("policy bundle always serializes")
     }
 
     /// SHA-256 of the canonical JSON encoding. Identifies exactly which policy made a decision.
@@ -271,6 +297,31 @@ impl PolicyBundle {
         }
         if !valid_ident(&self.policy_id, 128) {
             return Err(PolicyError::PolicyId);
+        }
+        if let Some(sig) = &self.signature {
+            if !valid_ident(&sig.key_id, 128) {
+                return Err(PolicyError::PolicyId);
+            }
+            if sig.alg != "ed25519" {
+                return Err(PolicyError::Rule {
+                    rule: self.policy_id.clone(),
+                    msg: "signature alg must be ed25519".into(),
+                });
+            }
+            if sig.sig.len() != 128 || !sig.sig.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(PolicyError::Rule {
+                    rule: self.policy_id.clone(),
+                    msg: "signature must be 128 hex characters".into(),
+                });
+            }
+        }
+        for target in &self.targets {
+            if target != "*" && !valid_ident(target, 128) {
+                return Err(PolicyError::Rule {
+                    rule: self.policy_id.clone(),
+                    msg: format!("invalid target {target:?}"),
+                });
+            }
         }
         let mut ids = HashSet::new();
         for rule in &self.rules {

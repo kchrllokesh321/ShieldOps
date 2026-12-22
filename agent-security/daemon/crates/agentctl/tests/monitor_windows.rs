@@ -63,7 +63,32 @@ rules:
         ),
     )
     .expect("policy");
+    sign(dir, &path);
     path
+}
+
+fn trust_dir(dir: &Path) -> PathBuf {
+    dir.join("trust")
+}
+
+fn sign(dir: &Path, policy: &Path) {
+    let trust = trust_dir(dir);
+    if !trust.join("root.pub").exists() {
+        let init = bin()
+            .args(["trust", "init", "--trust-dir"])
+            .arg(&trust)
+            .output()
+            .expect("trust init");
+        assert!(init.status.success(), "{}", stderr(&init));
+    }
+    let signed = bin()
+        .args(["trust", "sign-policy", "--policy"])
+        .arg(policy)
+        .args(["--trust-dir"])
+        .arg(&trust)
+        .output()
+        .expect("sign");
+    assert!(signed.status.success(), "{}", stderr(&signed));
 }
 
 #[test]
@@ -84,6 +109,8 @@ fn unprivileged_start_fails_without_claiming_health() {
             policy(&dir, &watched).to_str().expect("test"),
             "--db",
             dir.join("q.db").to_str().expect("test"),
+            "--trust-dir",
+            trust_dir(&dir).to_str().expect("trust"),
             "--state-dir",
             dir.to_str().expect("test"),
             "--duration-secs",
@@ -428,6 +455,8 @@ fn start_monitor(dir: &Path, work: &Path, db: &Path, state: &Path, secs: u64) ->
             policy(dir, work).to_str().expect("test"),
             "--db",
             db.to_str().expect("test"),
+            "--trust-dir",
+            trust_dir(dir).to_str().expect("trust"),
             "--state-dir",
             state.to_str().expect("test"),
             "--duration-secs",

@@ -1,6 +1,8 @@
 # Policy language (schema version 1)
 
-A policy bundle is a YAML or JSON document. The JSON Schema is
+A policy bundle is a YAML or JSON document. Offline validate and evaluate
+accept an unsigned draft. Live monitoring and `policy install` require a valid
+signature. The JSON Schema is
 `agent-security/policies/schema/policy.schema.json`; the daemon applies further semantic checks
 listed under [Validation](#validation).
 
@@ -10,6 +12,12 @@ policy_id: protect-secrets       # [A-Za-z0-9._-]{1,128}
 version: 3                       # must increase with every published change
 description: optional text
 mode: observe                    # observe (default) | enforce
+expires_at: 2027-12-22T00:00:00Z # required for a signed live policy
+targets: ["*"]                   # device ids, or "*" for any enrolled device
+signature:                       # added by `trust sign-policy`
+  key_id: policy-0123456789abcdef
+  alg: ed25519
+  sig: "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
 rules:
   - id: credential-read
     description: optional text

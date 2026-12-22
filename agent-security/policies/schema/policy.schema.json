@@ -12,6 +12,18 @@
     "version": { "type": "integer", "minimum": 0 },
     "description": { "type": "string" },
     "mode": { "enum": ["observe", "enforce"], "default": "observe" },
+    "expires_at": { "type": "string" },
+    "targets": { "type": "array", "items": { "type": "string" } },
+    "signature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key_id", "alg", "sig"],
+      "properties": {
+        "key_id": { "$ref": "#/$defs/ident" },
+        "alg": { "const": "ed25519" },
+        "sig": { "type": "string", "pattern": "^[0-9a-f]{128}$" }
+      }
+    },
     "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" }, "default": [] }
   },
   "$defs": {

@@ -4,7 +4,8 @@ Status: implemented. Linux checks on this host passed. The elevated Windows
 `monitor_windows` tests passed on `2caf816`, and detached start, status, and
 stop on the default Windows paths succeeded. Monitoring remains observation
 only. This phase does not add blocking, WFP, a backend, or a dashboard.
-Phase H3 has not started.
+Phase H3 is recorded in
+[`PHASE-H3-SIGNED-POLICY.md`](PHASE-H3-SIGNED-POLICY.md).
 
 ## What changed
 

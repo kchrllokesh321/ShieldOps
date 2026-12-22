@@ -52,6 +52,8 @@ cargo build -p agentctl
 # Observation only, even if the policy says enforce.
 sudo install -d -m 0700 /etc/shieldops-agent /var/lib/shieldops-agent /run/shieldops-agent
 sudo install -m 0600 ../policies/examples/protect-secrets.yaml /etc/shieldops-agent/policy.yaml
+sudo ./target/debug/shieldops-agent trust init
+sudo ./target/debug/shieldops-agent trust sign-policy --policy /etc/shieldops-agent/policy.yaml
 
 sudo ./target/debug/shieldops-agent monitor start \
   --policy /etc/shieldops-agent/policy.yaml \

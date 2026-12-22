@@ -1,7 +1,7 @@
 //! Linux live observation. Forces the policy engine into observation mode and never
 //! installs a blocking hook. Events are redacted before they are evaluated or stored.
 
-use crate::{load_catalog, load_policy};
+use crate::load_catalog;
 use anyhow::{Context, Result, bail};
 use attribution::ProcessTable;
 use events::{Actor, Event, EventKind, Object, Protocol, Source};
@@ -25,6 +25,7 @@ pub struct MonitorOpts {
     pub db: PathBuf,
     pub state_dir: PathBuf,
     pub catalog: Option<PathBuf>,
+    pub trust_dir: PathBuf,
     pub duration: Option<Duration>,
     pub foreground: bool,
 }
@@ -155,6 +156,18 @@ pub fn status(state_dir: &Path) -> Result<ExitCode> {
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(ExitCode::from(2));
     }
+    if let Some(db) = value.get("db").and_then(|v| v.as_str())
+        && let Some(reason) = crate::trust::sidecar_untrusted(Path::new(db))
+    {
+        value["trusted"] = serde_json::json!(false);
+        value["error"] = serde_json::json!(reason);
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(ExitCode::from(2));
+    }
+    if value.get("trusted").and_then(|v| v.as_bool()) == Some(false) {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(ExitCode::from(2));
+    }
     print!("{text}");
     if !text.ends_with('\n') {
         println!();
@@ -186,7 +199,9 @@ fn start_detached(opts: &MonitorOpts) -> Result<ExitCode> {
         .arg("--db")
         .arg(&opts.db)
         .arg("--state-dir")
-        .arg(&opts.state_dir);
+        .arg(&opts.state_dir)
+        .arg("--trust-dir")
+        .arg(&opts.trust_dir);
     if let Some(c) = &opts.catalog {
         cmd.arg("--catalog").arg(c);
     }
@@ -244,6 +259,7 @@ fn run_foreground(opts: MonitorOpts) -> Result<ExitCode> {
     crate::integrity::refuse_temp_path(&opts.state_dir, "state directory")?;
     crate::integrity::refuse_temp_path(&opts.db, "database")?;
     crate::integrity::refuse_temp_path(&opts.policy, "policy")?;
+    crate::integrity::refuse_temp_path(&opts.trust_dir, "trust directory")?;
     if is_root() {
         crate::integrity::prepare_install_dir(&opts.state_dir)?;
         if let Some(parent) = opts.db.parent()
@@ -257,7 +273,9 @@ fn run_foreground(opts: MonitorOpts) -> Result<ExitCode> {
     }
     crate::privilege::ensure_engine_account(&opts.state_dir)?;
     crate::privilege::grant_engine_access(&opts.state_dir, &opts.db, &opts.policy)?;
+    crate::privilege::grant_engine_trust_read(&opts.trust_dir)?;
     crate::integrity::refuse_untrusted_paths(&opts.state_dir, &opts.db, &opts.policy)?;
+    crate::trust::preflight(&opts.policy, &opts.trust_dir, &opts.db)?;
     fs::write(
         opts.state_dir.join("monitor.pid"),
         format!("{}\n", std::process::id()),
@@ -278,7 +296,9 @@ fn spawn_roles(opts: &MonitorOpts, probe: &platform_linux::Probe) -> Result<Exit
         .arg("--db")
         .arg(&opts.db)
         .arg("--state-dir")
-        .arg(&opts.state_dir);
+        .arg(&opts.state_dir)
+        .arg("--trust-dir")
+        .arg(&opts.trust_dir);
     if let Some(catalog) = &opts.catalog {
         engine_cmd.arg("--catalog").arg(catalog);
     }
@@ -327,6 +347,9 @@ fn spawn_roles(opts: &MonitorOpts, probe: &platform_linux::Probe) -> Result<Exit
             "mode": "observe",
             "enforcement": "unavailable",
             "lost": 0,
+            "trusted": true,
+            "db": opts.db,
+            "trust_dir": opts.trust_dir,
             "probe": probe,
             "note": "Observation only. Collector and engine are separate processes.",
         }),
@@ -472,8 +495,10 @@ pub fn engine(
     db: &Path,
     state_dir: &Path,
     catalog: Option<&Path>,
+    trust_dir: &Path,
 ) -> Result<ExitCode> {
-    let mut bundle = load_policy(policy)?;
+    let live = crate::trust::load_live_policy(policy, trust_dir, db)?;
+    let mut bundle = live.bundle;
     bundle.mode = Mode::Observe;
     let mut table = ProcessTable::new(load_catalog(catalog)?);
     seed_table(&mut table);
@@ -481,6 +506,7 @@ pub fn engine(
     let mut queue = Queue::open(db, QueueConfig::default())
         .with_context(|| format!("opening {}", db.display()))?;
     bundle = crate::accept_or_keep(&mut queue, bundle)?;
+    crate::trust::note_accepted(db, &bundle, live.verified)?;
     let engine = Engine::new(&bundle, TargetOs::Linux)?;
     queue.audit(
         "monitor.started",

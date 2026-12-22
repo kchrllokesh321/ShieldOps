@@ -21,6 +21,10 @@ here changes how `shieldops scan` builds or runs.
 > [`docs/ai-agent-security/PHASE-H1-INTEGRITY.md`](../docs/ai-agent-security/PHASE-H1-INTEGRITY.md).
 > The collector and engine privilege split from Phase H2 is recorded in
 > [`docs/ai-agent-security/PHASE-H2-PRIVILEGE.md`](../docs/ai-agent-security/PHASE-H2-PRIVILEGE.md).
+> Signed policy, device identity, and signed audit heads from Phase H3 are
+> recorded in
+> [`docs/ai-agent-security/PHASE-H3-SIGNED-POLICY.md`](../docs/ai-agent-security/PHASE-H3-SIGNED-POLICY.md).
+> Live monitoring refuses an unsigned policy.
 
 ## What works today
 
@@ -104,6 +108,8 @@ echo 'curl -H "Authorization: Bearer abcdefgh12345678" https://u:pw@host/' | shi
 # Linux observation (root). Does not block. Copy the policy into the root-owned directory first.
 sudo install -d -m 0700 /etc/shieldops-agent /var/lib/shieldops-agent /run/shieldops-agent
 sudo install -m 0600 ../policies/examples/protect-secrets.yaml /etc/shieldops-agent/policy.yaml
+sudo shieldops-agent trust init
+sudo shieldops-agent trust sign-policy --policy /etc/shieldops-agent/policy.yaml
 sudo shieldops-agent monitor start --policy /etc/shieldops-agent/policy.yaml \
   --db /var/lib/shieldops-agent/queue.db --state-dir /run/shieldops-agent
 sudo shieldops-agent monitor status --state-dir /run/shieldops-agent
@@ -111,8 +117,10 @@ sudo shieldops-agent monitor stop --state-dir /run/shieldops-agent
 
 # Windows observation (elevated shell). Does not block. Copy the policy first.
 # monitor start refuses %TEMP% and any policy a non-administrator can rewrite.
+shieldops-agent trust init
+shieldops-agent trust sign-policy --policy C:\ProgramData\ShieldOps\Agent\policy.yaml
 shieldops-agent monitor start --policy C:\ProgramData\ShieldOps\Agent\policy.yaml \
-  --db C:\ProgramData\ShieldOps\Agent\queue.db --state-dir C:\ProgramData\ShieldOps\Agent
+  --db C:\ProgramData\ShieldOps\Agent\queue\queue.db --state-dir C:\ProgramData\ShieldOps\Agent\state
 ```
 
 Exit codes: `0` success, `2` usage or input error, `3` a `--fail-on` outcome occurred,
