@@ -1,10 +1,10 @@
 # Phase H2 — Privilege separation
 
 Status: implemented. Linux checks on this host passed. The elevated Windows
-`monitor_windows` tests passed on `2caf816`. Detached start, status, and stop
-on the default Windows paths are not recorded yet. Monitoring remains
-observation only. This phase does not add blocking, WFP, a backend, or a
-dashboard. Phase H3 has not started.
+`monitor_windows` tests passed on `2caf816`, and detached start, status, and
+stop on the default Windows paths succeeded. Monitoring remains observation
+only. This phase does not add blocking, WFP, a backend, or a dashboard.
+Phase H3 has not started.
 
 ## What changed
 
@@ -76,10 +76,13 @@ unknown. An exited ancestor is not treated as `no_agent`.
 | Fix so the shared queue directory keeps the engine directory ACE | compiled on the Linux host. Windows retest is not recorded yet |
 | Windows pull of `2caf816` | executed: checkout reached `2caf816` and `cargo build` succeeded |
 | Windows `monitor_windows` tests on `2caf816` | executed: 8 passed in 32.81s, including live collection, restart, audit, the engine administrator check, and clean stop. The unprivileged start case was not executed because the test process was elevated |
+| Detached Windows start on `2caf816` | executed: `monitor started pid 30980` |
+| Detached Windows status on `2caf816` | executed: `running` true, collector pid 4940, engine pid 18616, `ShieldOpsEngine`, sources healthy, lost 0, enforcement unavailable. `events_seen` was 0 on this immediate status read |
+| Detached Windows stop on `2caf816` | executed: `monitor stopped`, with no `taskkill` line. No `shieldops-agent.exe` process remained |
 
 ## What this run does not show
 
-- A detached `monitor start`, `monitor status`, and `monitor stop` on the default Windows paths after `2caf816`.
 - The unprivileged start case. That case needs a process that is not elevated.
+- A non-zero `events_seen` count on the immediate default-path status read. The live test is the collection check.
 - That the AppArmor profile loads and confines the engine.
 - Enforcement. Observation mode still does not block.
