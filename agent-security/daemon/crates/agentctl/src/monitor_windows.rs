@@ -260,7 +260,11 @@ fn run_foreground(opts: MonitorOpts) -> Result<ExitCode> {
         format!("{}\n", std::process::id()),
     )?;
     let _ = fs::remove_file(engine_stop_path(&opts.db));
-    spawn_roles(&opts, &probe)
+    let result = spawn_roles(&opts, &probe);
+    if result.is_err() {
+        let _ = fs::remove_file(opts.state_dir.join("monitor.pid"));
+    }
+    result
 }
 
 fn spawn_roles(opts: &MonitorOpts, probe: &platform_windows::Probe) -> Result<ExitCode> {
@@ -332,7 +336,9 @@ fn spawn_roles(opts: &MonitorOpts, probe: &platform_windows::Probe) -> Result<Ex
                 .is_some_and(|limit| started.elapsed() >= limit)
         {
             let _ = fs::write(opts.state_dir.join("monitor.stop"), b"stop\n");
-            let _ = fs::write(engine_stop_path(&opts.db), b"stop\n");
+            let stop = engine_stop_path(&opts.db);
+            let _ = fs::write(&stop, b"stop\n");
+            let _ = platform_windows::grant_engine_read(&stop);
             wait_child(&mut collector);
             let _ = engine.wait();
             write_status(

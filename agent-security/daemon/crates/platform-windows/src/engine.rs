@@ -167,6 +167,7 @@ impl Drop for EngineChild {
 }
 
 pub fn spawn_engine(exe: &Path, args: &[String], state_dir: &Path) -> Result<EngineChild, String> {
+    enable_launch_privileges()?;
     let password = std::fs::read_to_string(cred_path(state_dir)).map_err(|e| e.to_string())?;
     let token = logon(password.trim())?;
     let mut command = format!("\"{}\"", exe.display());
@@ -237,6 +238,52 @@ pub fn process_is_administrator(pid: u32) -> Result<bool, String> {
         let _ = CloseHandle(token);
         checked.map_err(|e| e.to_string())?;
         Ok(member.as_bool())
+    }
+}
+
+fn enable_launch_privileges() -> Result<(), String> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
+    use windows::Win32::Security::{
+        AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
+        SE_ASSIGNPRIMARYTOKEN_NAME, SE_INCREASE_QUOTA_NAME, SE_PRIVILEGE_ENABLED,
+        TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut token,
+        )
+        .map_err(|e| format!("OpenProcessToken failed: {e}"))?;
+        let result = (|| {
+            for name in [SE_ASSIGNPRIMARYTOKEN_NAME, SE_INCREASE_QUOTA_NAME] {
+                let mut luid = LUID::default();
+                LookupPrivilegeValueW(PCWSTR::null(), name, &mut luid)
+                    .map_err(|e| format!("LookupPrivilegeValueW failed: {e}"))?;
+                let privileges = TOKEN_PRIVILEGES {
+                    PrivilegeCount: 1,
+                    Privileges: [LUID_AND_ATTRIBUTES {
+                        Luid: luid,
+                        Attributes: SE_PRIVILEGE_ENABLED,
+                    }],
+                };
+                AdjustTokenPrivileges(token, false, Some(&privileges), 0, None, None)
+                    .map_err(|e| format!("AdjustTokenPrivileges failed: {e}"))?;
+                let err = windows::Win32::Foundation::GetLastError();
+                if err.0 != 0 {
+                    return Err(format!(
+                        "cannot enable the privilege required to start the engine: {}",
+                        err.0
+                    ));
+                }
+            }
+            Ok(())
+        })();
+        let _ = CloseHandle(token);
+        result
     }
 }
 

@@ -57,12 +57,16 @@ unknown. An exited ancestor is not treated as `no_agent`.
 | Oversized frame and a policy frame on the collector channel | executed: status stayed healthy |
 | Killing the engine | executed: `monitor status` exited 2 |
 | AppArmor profile load | not executed: AppArmor was not enabled on this host |
-| Elevated Windows start, status, stop, and live tests | not executed on this host |
+| Elevated Windows build of `90376f6` | executed on the Windows test machine: succeeded |
+| Elevated Windows `monitor start` of `90376f6` | executed: failed before status. `starting engine as ShieldOpsEngine failed: A required privilege is not held by the client. (0x80070522)` |
+| Windows `monitor_windows` tests of `90376f6` | executed: 5 passed, 3 failed. Live cases failed because the policy directory granted write to the engine account |
 | Windows CI | not executed |
+| Fix for the privilege enable and the shared policy-directory check | compiled on the Linux host. Windows retest is not recorded yet |
 
 ## What this run does not show
 
-- A live Windows ETW session after the process split.
+- A passing live Windows ETW session after the process split. The `90376f6`
+  run did not start the engine.
 - That `ShieldOpsEngine` can open the staged binary and the queue on the
   Windows test machine.
 - That the AppArmor profile loads and confines the engine.

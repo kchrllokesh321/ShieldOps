@@ -63,31 +63,34 @@ pub fn refuse_untrusted_paths(state_dir: &Path, db: &Path, policy: &Path) -> Res
             state_dir.display()
         );
     }
-    check_dir(state_dir, "state directory")?;
-    check_dir(db_parent, "database directory")?;
+    check_dir(state_dir, "state directory", false)?;
+    check_dir(db_parent, "database directory", true)?;
     if db.exists() {
-        check_file(db, "database")?;
+        check_file(db, "database", true, db_parent)?;
     }
-    check_file(policy, "policy")?;
+    // The policy file stays administrator-only. Its directory may be the
+    // database directory, and that directory can grant the engine write.
+    check_file(policy, "policy", false, db_parent)?;
     Ok(())
 }
 
-fn check_dir(path: &Path, label: &str) -> Result<()> {
+fn check_dir(path: &Path, label: &str, allow_engine_write: bool) -> Result<()> {
     refuse_temp_path(path, label)?;
     if !path.is_dir() {
         bail!("{label} {} does not exist", path.display());
     }
-    check_not_writable_by_others(path, label)
+    check_not_writable_by_others(path, label, allow_engine_write)
 }
 
-fn check_file(path: &Path, label: &str) -> Result<()> {
+fn check_file(path: &Path, label: &str, allow_engine_write: bool, db_parent: &Path) -> Result<()> {
     refuse_temp_path(path, label)?;
     if !path.is_file() {
         bail!("{label} {} does not exist", path.display());
     }
-    check_not_writable_by_others(path, label)?;
+    check_not_writable_by_others(path, label, allow_engine_write)?;
     if let Some(parent) = path.parent() {
-        check_dir(parent, &format!("{label} directory"))?;
+        let parent_allows_engine = parent == db_parent;
+        check_dir(parent, &format!("{label} directory"), parent_allows_engine)?;
     }
     Ok(())
 }
@@ -125,9 +128,10 @@ fn under_user_temp(path: &Path) -> bool {
     !temp.is_empty() && (text == temp || text.starts_with(&format!("{temp}/")))
 }
 
-fn check_not_writable_by_others(path: &Path, label: &str) -> Result<()> {
+fn check_not_writable_by_others(path: &Path, label: &str, allow_engine_write: bool) -> Result<()> {
     #[cfg(unix)]
     {
+        let _ = allow_engine_write;
         use std::os::unix::fs::MetadataExt;
         let mut current = Some(path);
         let mut first = true;
@@ -176,7 +180,6 @@ fn check_not_writable_by_others(path: &Path, label: &str) -> Result<()> {
     }
     #[cfg(windows)]
     {
-        let allow_engine_write = label.starts_with("database");
         platform_windows::trusted_path_ok(path, allow_engine_write)
             .map_err(|e| anyhow::anyhow!("{label}: {e}"))?;
     }

@@ -137,6 +137,11 @@ pub fn ensure_engine_account(state_dir: &std::path::Path) -> Result<(), String> 
 }
 
 #[cfg(windows)]
+pub fn grant_engine_read(path: &std::path::Path) -> Result<(), String> {
+    acl::grant_engine_read(path)
+}
+
+#[cfg(windows)]
 pub fn grant_engine_access(
     state_dir: &std::path::Path,
     db: &std::path::Path,

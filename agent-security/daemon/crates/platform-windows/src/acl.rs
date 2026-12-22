@@ -290,6 +290,11 @@ pub fn grant_engine_ace(path: &Path, mask: u32, inherit: bool) -> Result<(), Str
     Ok(())
 }
 
+pub fn grant_engine_read(path: &Path) -> Result<(), String> {
+    const READ: u32 = 0x0012_0089;
+    grant_engine_ace(path, READ, false)
+}
+
 pub fn grant_engine_access(state_dir: &Path, db: &Path, policy: &Path) -> Result<(), String> {
     const READ_EXECUTE: u32 = 0x0012_00A9;
     const DB_DIR_SHARED: u32 = 0x0012_00A3; // read, traverse, add file; no delete-child
@@ -301,7 +306,9 @@ pub fn grant_engine_access(state_dir: &Path, db: &Path, policy: &Path) -> Result
     grant_engine_ace(policy, READ_EXECUTE, false)?;
     let db_dir = db.parent().unwrap_or(db);
     let shared = state_dir.starts_with(db_dir) || policy.starts_with(db_dir);
-    grant_engine_ace(db_dir, if shared { DB_DIR_SHARED } else { MODIFY }, true)?;
+    // A shared parent also holds the policy and the state directory. Do not
+    // inherit the engine write ACE onto those children.
+    grant_engine_ace(db_dir, if shared { DB_DIR_SHARED } else { MODIFY }, !shared)?;
     if db.exists() {
         grant_engine_ace(db, MODIFY, false)?;
     }
