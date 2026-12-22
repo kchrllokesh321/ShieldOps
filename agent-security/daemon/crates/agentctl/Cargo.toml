@@ -40,6 +40,7 @@ tempfile.workspace = true
 rusqlite.workspace = true
 attribution.workspace = true
 queue.workspace = true
+platform-windows.workspace = true
 
 [lints]
 workspace = true

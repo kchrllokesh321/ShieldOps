@@ -23,6 +23,8 @@ use std::time::Duration;
 mod monitor;
 #[cfg(target_os = "windows")]
 mod monitor_windows;
+#[cfg(any(test, target_os = "windows"))]
+mod pipeline;
 
 const BUILTIN_CATALOG: &str = include_str!("../../../../policies/agent-catalog.yaml");
 

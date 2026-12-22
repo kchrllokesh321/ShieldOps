@@ -47,7 +47,10 @@ Windows events use `source: etw`.
   are `attempted`; DeletePath and NameDelete are `succeeded`.
 - `collection_status` is `partial` when a process exit has no creation time.
   A file event whose path cannot be resolved is counted in `unresolved_files`
-  and is not stored.
+  and is not stored. Read and write events do not carry a path. The collector
+  decodes the Kernel-File payload and matches `FileObject` from the preceding
+  Create event, or `FileKey` from NameCreate. A file opened before the session
+  started can stay unresolved until a later Create or NameCreate names it.
 - Optional schema fields are omitted on Linux events, so existing Linux JSON
   stays the same. Schema version remains 1.
 
@@ -90,6 +93,21 @@ cargo build -p agentctl
 `monitor status` exits 2 when the status file claims the collector is running
 but the PID is gone, when the last run recorded an error, or when a required
 ETW source is not running.
+
+`events_seen` counts observations delivered to the monitor loop. It is not the
+number of stored events. `monitor status` includes a `diagnostics` object with
+collector drop reasons, normalization rejections, policy evaluations, recorded
+events, and events filtered because `should_record()` was false.
+
+A process whose full ancestry was observed and contains no catalog agent is
+attributed `none`. An allowed operation by that process is evaluated and then
+left out of the queue. A file whose name merely contains `.env`, such as
+`phase3.env`, is collected by the watched-path marker, but the policy pattern
+`**/.env` matches a file named `.env`. Starting a process named `claude.exe`
+puts later activity from that process in scope, because `should_record()` keeps
+events whose attribution is `likely` or `confirmed`. A read of a file named
+`.env` by a process whose ancestry is unknown is stored as an alert, because
+the existing deny rule is flagged for review.
 
 ## Reliability
 

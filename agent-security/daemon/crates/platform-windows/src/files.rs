@@ -42,6 +42,22 @@ impl FileNames {
         None
     }
 
+    /// Copy a resolved path onto whichever identifier was missing.
+    ///
+    /// Create names a FileObject. A later Read carries that FileObject and a
+    /// FileKey. Remembering the FileKey lets NameDelete and later reads match.
+    pub fn remember_pair(&mut self, key: u64, object: u64, path: &str) {
+        if path.is_empty() {
+            return;
+        }
+        if key != 0 {
+            self.remember_key(key, path.to_string());
+        }
+        if object != 0 {
+            self.remember_object(object, path.to_string());
+        }
+    }
+
     pub fn forget_key(&mut self, key: u64) {
         self.by_key.remove(&key);
     }
@@ -98,5 +114,14 @@ mod tests {
         let mut names = FileNames::default();
         names.remember_object(4, r"C:\Users\Ada\.env".into());
         assert_eq!(names.lookup(0, 4), Some(r"C:\Users\Ada\.env"));
+    }
+
+    #[test]
+    fn read_learns_file_key_from_a_known_file_object() {
+        let mut names = FileNames::default();
+        names.remember_object(4, r"C:\Users\Ada\.env".into());
+        let path = names.lookup(9, 4).expect("object").to_string();
+        names.remember_pair(9, 4, &path);
+        assert_eq!(names.lookup(9, 0), Some(r"C:\Users\Ada\.env"));
     }
 }

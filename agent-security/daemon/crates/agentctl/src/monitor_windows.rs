@@ -2,13 +2,14 @@
 //! never installs a blocking hook. Events are redacted before they are evaluated
 //! or stored.
 
+use crate::pipeline::{PipelineStats, RecordOutcome, diagnostics_json, evaluate_and_record};
 use crate::{load_catalog, load_policy};
 use anyhow::{Context, Result, bail};
 use attribution::{ProcInfo, ProcessTable};
-use events::{Event, EventKind, Object};
+use events::{EventKind, Object};
 use platform_windows::{
-    Observation, ProcessIndex, WindowsCollector, capabilities as win_caps, enrich_start, normalize,
-    pid_alive, probe, process_cpu_ms, seed_processes,
+    Observation, ProcessIndex, WindowsCollector, capabilities as win_caps, enrich_start,
+    normalize_observation, pid_alive, probe, process_cpu_ms, seed_processes,
 };
 use policy::{Engine, Mode, TargetOs};
 use queue::{Queue, QueueConfig};
@@ -33,6 +34,7 @@ struct Counters {
     seen: u64,
     recorded: u64,
     lost_audited: u64,
+    pipeline: PipelineStats,
 }
 
 pub fn capabilities() -> Result<ExitCode> {
@@ -303,7 +305,15 @@ fn run_foreground(opts: MonitorOpts) -> Result<ExitCode> {
         let batch_empty = batch.is_empty();
         for obs in batch {
             counters.seen += 1;
-            match handle_obs(obs, &mut table, &mut procs, &engine, &redactor, &mut queue) {
+            match handle_obs(
+                obs,
+                &mut table,
+                &mut procs,
+                &engine,
+                &redactor,
+                &mut queue,
+                &mut counters,
+            ) {
                 Ok(true) => counters.recorded += 1,
                 Ok(false) => {}
                 Err(e) => {
@@ -347,6 +357,7 @@ fn run_foreground(opts: MonitorOpts) -> Result<ExitCode> {
                 "lost": lost,
                 "malformed": collector.malformed(),
                 "unresolved_files": collector.unresolved_files(),
+                "diagnostics": diagnostics_json(&counters.pipeline, &collector.stats(), lost),
                 "elapsed_ms": started.elapsed().as_millis(),
                 "process_cpu_ms": process_cpu_ms().saturating_sub(process_cpu_start),
                 "capabilities": caps,
@@ -383,6 +394,7 @@ fn run_foreground(opts: MonitorOpts) -> Result<ExitCode> {
             "lost": lost,
             "malformed": collector.malformed(),
             "elapsed_ms": started.elapsed().as_millis(),
+            "diagnostics": diagnostics_json(&counters.pipeline, &collector.stats(), lost),
         })
         .to_string(),
     )?;
@@ -396,6 +408,7 @@ fn run_foreground(opts: MonitorOpts) -> Result<ExitCode> {
             "malformed": collector.malformed(),
             "elapsed_ms": started.elapsed().as_millis(),
             "process_cpu_ms": process_cpu_ms().saturating_sub(process_cpu_start),
+            "diagnostics": diagnostics_json(&counters.pipeline, &collector.stats(), lost),
         }),
     )?;
     let _ = fs::remove_file(opts.state_dir.join("monitor.pid"));
@@ -409,6 +422,7 @@ fn handle_obs(
     engine: &Engine,
     redactor: &Redactor,
     queue: &mut Queue,
+    counters: &mut Counters,
 ) -> Result<bool> {
     if let Observation::ProcessStart {
         pid,
@@ -427,11 +441,19 @@ fn handle_obs(
             argv.push(exe.clone());
         }
     }
-    let Some(mut event) = normalize(obs, procs) else {
-        return Ok(false);
+    counters.pipeline.note_observation(&obs);
+    let mut event = match normalize_observation(obs, procs) {
+        Ok(event) => {
+            counters.pipeline.normalized += 1;
+            event
+        }
+        Err(reason) => {
+            counters.pipeline.note_reject(reason);
+            return Ok(false);
+        }
     };
-    let before = queue.stats().map(|s| s.events).unwrap_or(0);
-    finish_event(&mut event, table, engine, redactor, queue)?;
+    counters.pipeline.evaluated += 1;
+    let outcome = evaluate_and_record(&mut event, table, engine, redactor, queue)?;
     match (&event.kind, &event.object) {
         (EventKind::ProcessExec, object) => {
             table.observe_exec(&event.actor, object);
@@ -446,25 +468,13 @@ fn handle_obs(
         }
         _ => {}
     }
-    Ok(queue.stats().map(|s| s.events > before).unwrap_or(false))
-}
-
-fn finish_event(
-    event: &mut Event,
-    table: &ProcessTable,
-    engine: &Engine,
-    redactor: &Redactor,
-    queue: &mut Queue,
-) -> Result<()> {
-    event.truncate();
-    redactor.redact_event(event);
-    let attribution = table.attribute_actor(&event.actor);
-    event.attribution = Some(attribution.clone());
-    let decision = engine.evaluate(event, &attribution);
-    if decision.should_record() {
-        queue.record(event, Some(&decision))?;
+    let recorded = outcome == RecordOutcome::Recorded;
+    if recorded {
+        counters.pipeline.recorded += 1;
+    } else {
+        counters.pipeline.filtered += 1;
     }
-    Ok(())
+    Ok(recorded)
 }
 
 fn write_failed_status(dir: &Path, error: &str) -> Result<()> {

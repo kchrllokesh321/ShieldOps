@@ -38,9 +38,37 @@ pub enum Observation {
     },
 }
 
+/// Why a decoded observation was not turned into an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NormalizeReject {
+    NotFile,
+    EmptyPath,
+    UnresolvedPath,
+    UnwatchedPath,
+}
+
+impl NormalizeReject {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotFile => "not_file",
+            Self::EmptyPath => "empty_path",
+            Self::UnresolvedPath => "unresolved_path",
+            Self::UnwatchedPath => "unwatched_path",
+        }
+    }
+}
+
 /// Normalize one observation. Returns `None` when the event should not be stored,
 /// for example an unwatched file path or a file event whose path was not resolved.
 pub fn normalize(obs: Observation, procs: &mut ProcessIndex) -> Option<Event> {
+    normalize_observation(obs, procs).ok()
+}
+
+/// Same as [`normalize`], with the rejection reason preserved for diagnostics.
+pub fn normalize_observation(
+    obs: Observation,
+    procs: &mut ProcessIndex,
+) -> Result<Event, NormalizeReject> {
     match obs {
         Observation::ProcessStart {
             pid,
@@ -59,7 +87,7 @@ pub fn normalize(obs: Observation, procs: &mut ProcessIndex) -> Option<Event> {
                 exited: false,
             });
             let parent = actor_for(ppid, procs);
-            Some(event(
+            Ok(event(
                 EventKind::ProcessExec,
                 parent,
                 Object::Process {
@@ -99,7 +127,7 @@ pub fn normalize(obs: Observation, procs: &mut ProcessIndex) -> Option<Event> {
             } else {
                 CollectionStatus::Complete
             };
-            Some(event(
+            Ok(event(
                 EventKind::ProcessExit,
                 Actor {
                     pid,
@@ -131,17 +159,23 @@ pub fn normalize(obs: Observation, procs: &mut ProcessIndex) -> Option<Event> {
             result,
             resolved,
         } => {
-            if !kind.is_file() || path.is_empty() || !resolved {
-                return None;
+            if !kind.is_file() {
+                return Err(NormalizeReject::NotFile);
+            }
+            if !resolved {
+                return Err(NormalizeReject::UnresolvedPath);
+            }
+            if path.is_empty() {
+                return Err(NormalizeReject::EmptyPath);
             }
             let path = display_path(&path);
             let target_path = target_path.map(|t| display_path(&t));
             let watched =
                 path_is_watched(&path) || target_path.as_deref().is_some_and(path_is_watched);
             if !watched {
-                return None;
+                return Err(NormalizeReject::UnwatchedPath);
             }
-            Some(event(
+            Ok(event(
                 kind,
                 actor_for(pid, procs),
                 Object::File { path, target_path },
@@ -154,7 +188,7 @@ pub fn normalize(obs: Observation, procs: &mut ProcessIndex) -> Option<Event> {
             ip,
             port,
             result,
-        } => Some(event(
+        } => Ok(event(
             EventKind::NetConnect,
             actor_for(pid, procs),
             Object::Network {
@@ -252,6 +286,102 @@ mod tests {
         assert_eq!(child.actor.pid, 10);
         assert_eq!(child.actor.start_time, 50);
         assert_eq!(child.operation_result, Some(OperationResult::Succeeded));
+    }
+
+    #[test]
+    fn unwatched_and_unresolved_files_report_a_reason() {
+        let mut procs = ProcessIndex::default();
+        assert_eq!(
+            normalize_observation(
+                Observation::File {
+                    pid: 3,
+                    kind: EventKind::FileRead,
+                    path: r"C:\Temp\notes.txt".into(),
+                    target_path: None,
+                    result: OperationResult::Succeeded,
+                    resolved: true,
+                },
+                &mut procs,
+            )
+            .expect_err("unwatched"),
+            NormalizeReject::UnwatchedPath
+        );
+        assert_eq!(
+            normalize_observation(
+                Observation::File {
+                    pid: 3,
+                    kind: EventKind::FileRead,
+                    path: String::new(),
+                    target_path: None,
+                    result: OperationResult::Unknown,
+                    resolved: false,
+                },
+                &mut procs,
+            )
+            .expect_err("unresolved"),
+            NormalizeReject::UnresolvedPath
+        );
+        assert_eq!(
+            normalize_observation(
+                Observation::File {
+                    pid: 3,
+                    kind: EventKind::FileRead,
+                    path: String::new(),
+                    target_path: None,
+                    result: OperationResult::Succeeded,
+                    resolved: true,
+                },
+                &mut procs,
+            )
+            .expect_err("empty"),
+            NormalizeReject::EmptyPath
+        );
+        assert_eq!(
+            normalize_observation(
+                Observation::File {
+                    pid: 3,
+                    kind: EventKind::ProcessExec,
+                    path: r"C:\Users\Ada\.env".into(),
+                    target_path: None,
+                    result: OperationResult::Succeeded,
+                    resolved: true,
+                },
+                &mut procs,
+            )
+            .expect_err("not file"),
+            NormalizeReject::NotFile
+        );
+    }
+
+    #[test]
+    fn cmd_start_and_temp_env_read_normalize() {
+        let mut procs = ProcessIndex::default();
+        let start = normalize(
+            Observation::ProcessStart {
+                pid: 40,
+                ppid: 10,
+                start_time: 70,
+                exe: r"C:\Windows\System32\cmd.exe".into(),
+                argv: vec![r"C:\Windows\System32\cmd.exe".into()],
+                sha256: None,
+            },
+            &mut procs,
+        )
+        .expect("cmd start");
+        assert_eq!(start.kind, EventKind::ProcessExec);
+        let read = normalize(
+            Observation::File {
+                pid: 40,
+                kind: EventKind::FileRead,
+                path: r"C:\Users\Ada\AppData\Local\Temp\shieldops-live.env".into(),
+                target_path: None,
+                result: OperationResult::Succeeded,
+                resolved: true,
+            },
+            &mut procs,
+        )
+        .expect("env read");
+        assert_eq!(read.kind, EventKind::FileRead);
     }
 
     #[test]

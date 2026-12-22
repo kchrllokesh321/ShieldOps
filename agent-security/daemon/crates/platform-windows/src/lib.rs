@@ -8,10 +8,12 @@
 //! `unsafe` is allowed only in this crate, because the ETW and process APIs are
 //! FFI. The rest of the workspace keeps `unsafe_code = forbid`.
 
+pub mod file_decode;
 pub mod files;
 pub mod health;
 pub mod network;
 pub mod normalize;
+pub mod observe;
 pub mod paths;
 pub mod procs;
 pub mod queue;
@@ -22,7 +24,8 @@ mod etw;
 mod host;
 
 pub use health::{SourceHealth, SourceState};
-pub use normalize::{Observation, normalize};
+pub use normalize::{NormalizeReject, Observation, normalize, normalize_observation};
+pub use observe::{CollectorStats, FileDisposition, classify_file_event};
 pub use paths::{WATCHED_MARKERS, path_is_watched};
 pub use procs::{LiveProcess, ProcessIndex};
 
