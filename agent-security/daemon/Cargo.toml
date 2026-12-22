@@ -8,6 +8,7 @@ members = [
     "crates/queue",
     "crates/platform",
     "crates/platform-linux",
+    "crates/platform-windows",
     "crates/agentctl",
 ]
 exclude = ["fuzz"]
@@ -27,6 +28,7 @@ policy = { path = "crates/policy" }
 queue = { path = "crates/queue" }
 platform = { path = "crates/platform" }
 platform-linux = { path = "crates/platform-linux" }
+platform-windows = { path = "crates/platform-windows" }
 
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

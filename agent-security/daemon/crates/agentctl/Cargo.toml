@@ -29,6 +29,12 @@ uuid.workspace = true
 jiff.workspace = true
 events.workspace = true
 
+[target.'cfg(target_os = "windows")'.dependencies]
+platform-windows.workspace = true
+uuid.workspace = true
+jiff.workspace = true
+events.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 rusqlite.workspace = true

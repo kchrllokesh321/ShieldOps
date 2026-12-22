@@ -7,12 +7,16 @@ the network, and, where the operating system allows, blocks what a policy forbid
 This module is independent of the ShieldOps container scanner in the repository root. Nothing
 here changes how `shieldops scan` builds or runs.
 
-> **Status: Phase 2 of the roadmap in
+> **Status: Phase 3 of the roadmap in
 > [`docs/ai-agent-security/PHASE-0-AUDIT.md`](../docs/ai-agent-security/PHASE-0-AUDIT.md).**
-> Linux live monitoring is observation only. It does not block processes. File and network
-> coverage is partial; see
-> [`docs/ai-agent-security/linux-observation.md`](../docs/ai-agent-security/linux-observation.md).
-> Windows and macOS live monitoring are not implemented.
+> Linux and Windows live monitoring are observation only. They do not block processes.
+> File and network coverage is partial; see
+> [`docs/ai-agent-security/linux-observation.md`](../docs/ai-agent-security/linux-observation.md)
+> and
+> [`docs/ai-agent-security/windows-observation.md`](../docs/ai-agent-security/windows-observation.md).
+> macOS live monitoring is not implemented. Windows live ETW results were not
+> executed on the Linux build host; see
+> [`docs/ai-agent-security/PHASE-3-WINDOWS.md`](../docs/ai-agent-security/PHASE-3-WINDOWS.md).
 
 ## What works today
 
@@ -35,6 +39,9 @@ here changes how `shieldops scan` builds or runs.
 - **Linux observation.** `shieldops-agent monitor` loads eBPF tracepoints for process
   fork/exec/exit, selected file syscalls, and IP `connect` attempts. Events are redacted,
   attributed and evaluated offline into the local queue. Enforcement stays off.
+- **Windows observation.** On Windows, the same command starts an ETW session for process
+  start/stop, watched file operations, and TCP connects. It needs an elevated shell.
+  Enforcement stays off. Live Windows results are recorded separately from the Linux tests.
 
 ## Layout
 
@@ -48,6 +55,7 @@ agent-security/
 │   ├── crates/queue        SQLite queue + audit chain
 │   ├── crates/platform     platform adapter trait + replay adapter
 │   ├── crates/platform-linux  Linux eBPF collector (observation only)
+│   ├── crates/platform-windows  Windows ETW collector (observation only)
 │   ├── crates/agentctl     the shieldops-agent CLI
 │   ├── fuzz/               cargo-fuzz targets (nightly)
 │   └── deny.toml           cargo-deny policy
@@ -94,6 +102,10 @@ sudo shieldops-agent monitor start --policy ../policies/examples/protect-secrets
   --db /tmp/shieldops-agent.db --state-dir /tmp/shieldops-agent
 shieldops-agent monitor status --state-dir /tmp/shieldops-agent
 sudo shieldops-agent monitor stop --state-dir /tmp/shieldops-agent
+
+# Windows observation (elevated shell). Does not block.
+shieldops-agent monitor start --policy ../policies/examples/protect-secrets.yaml \
+  --db %TEMP%\shieldops-agent.db --state-dir %TEMP%\shieldops-agent
 ```
 
 Exit codes: `0` success, `2` usage or input error, `3` a `--fail-on` outcome occurred,
@@ -123,7 +135,8 @@ separate job confirms the existing container scanner still builds and scans
 
 - It does not see or stop actions AI services perform in the cloud; only this device's
   processes, files and connections.
-- On Linux it observes only the syscalls listed in the observation document. It does not see
+- On Linux it observes only the syscalls listed in the observation document. On Windows it
+  observes the ETW events listed in the Windows observation document. It does not see
   every file or network operation, and it does not block any of them.
 - Reliability measurements for the tested Ubuntu 24.04 kernel are in
   [`docs/ai-agent-security/PHASE-2.5-RELIABILITY.md`](../docs/ai-agent-security/PHASE-2.5-RELIABILITY.md).

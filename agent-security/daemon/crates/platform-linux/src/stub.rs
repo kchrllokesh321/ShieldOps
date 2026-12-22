@@ -27,7 +27,7 @@ impl LinuxCollector {
             monitor: None,
             enforcement: Enforcement::Unavailable,
             enforce_mechanism: None,
-            note: Some("live monitoring is Linux-only in this phase".into()),
+            note: Some("this stub is the Linux adapter compiled for a non-Linux host".into()),
         };
         CapabilitySet {
             adapter: "linux-ebpf".into(),

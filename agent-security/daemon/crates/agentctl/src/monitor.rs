@@ -449,6 +449,8 @@ fn handle_raw(
                 },
                 attribution: None,
                 source: Source::Ebpf,
+                operation_result: None,
+                collection_status: None,
             };
             procs.insert(
                 raw.tgid,
@@ -598,6 +600,8 @@ fn base_event(kind: EventKind, actor: Actor, object: Object) -> Event {
         object,
         attribution: None,
         source: Source::Ebpf,
+        operation_result: None,
+        collection_status: None,
     }
 }
 

@@ -45,6 +45,13 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: test
         run: cargo test --workspace --locked
+      - name: Windows observation tests
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          cargo test --locked -p agentctl --test monitor_windows -- --nocapture
+          echo "Live ETW cases print 'not executed' when the runner is not elevated."
+          echo "A printed skip is not a successful live observation result."
       - name: example policies evaluate offline
         shell: bash
         run: |

@@ -126,8 +126,9 @@ capabilities. Other kernels and distributions below were not run:
 | 6.12 | this build environment | live tests passed as root |
 | older than 5.8, or no tracefs | any | collector refuses to start |
 
-Windows and macOS builds compile a stub that reports live monitoring unavailable.
-No Windows or macOS collector was added.
+Windows observation is documented in
+[`windows-observation.md`](windows-observation.md). macOS live monitoring is
+still unavailable.
 
 ## Overhead measured here
 

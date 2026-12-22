@@ -16,11 +16,13 @@ use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 mod monitor;
+#[cfg(target_os = "windows")]
+mod monitor_windows;
 
 const BUILTIN_CATALOG: &str = include_str!("../../../../policies/agent-catalog.yaml");
 
@@ -48,7 +50,7 @@ enum Command {
     /// Inspect a local queue database.
     #[command(subcommand)]
     Queue(QueueCmd),
-    /// Start, stop and inspect Linux live monitoring (observation only).
+    /// Start, stop and inspect live monitoring (observation only).
     #[command(subcommand)]
     Monitor(MonitorCmd),
 }
@@ -236,10 +238,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
 }
 
 fn monitor_cmd(cmd: MonitorCmd) -> Result<ExitCode> {
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = cmd;
-        bail!("live monitoring is implemented only on Linux in this phase");
+        bail!(
+            "live monitoring is implemented on Linux and Windows; this operating system is not supported"
+        );
     }
     #[cfg(target_os = "linux")]
     {
@@ -265,6 +269,40 @@ fn monitor_cmd(cmd: MonitorCmd) -> Result<ExitCode> {
             MonitorCmd::Tail { db, limit } => monitor::tail(&db, limit),
         }
     }
+    #[cfg(target_os = "windows")]
+    {
+        match cmd {
+            MonitorCmd::Capabilities => monitor_windows::capabilities(),
+            MonitorCmd::Start {
+                policy,
+                db,
+                state_dir,
+                catalog,
+                duration_secs,
+                foreground,
+            } => monitor_windows::start(monitor_windows::MonitorOpts {
+                policy,
+                db,
+                state_dir: resolve_state_dir(state_dir),
+                catalog,
+                duration: duration_secs.map(Duration::from_secs),
+                foreground,
+            }),
+            MonitorCmd::Stop { state_dir } => monitor_windows::stop(&resolve_state_dir(state_dir)),
+            MonitorCmd::Status { state_dir } => {
+                monitor_windows::status(&resolve_state_dir(state_dir))
+            }
+            MonitorCmd::Tail { db, limit } => monitor_windows::tail(&db, limit),
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn resolve_state_dir(path: PathBuf) -> PathBuf {
+    if path.as_os_str() == "/tmp/shieldops-agent" {
+        return std::env::temp_dir().join("shieldops-agent");
+    }
+    path
 }
 
 fn open_existing(db: &Path) -> Result<Queue> {

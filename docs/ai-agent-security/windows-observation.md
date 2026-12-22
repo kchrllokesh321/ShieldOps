@@ -1,0 +1,114 @@
+# Windows live observation (Phase 3)
+
+Phase 3 adds observation-only collection on Windows. The collector starts one
+ETW real-time session, enables the kernel process, file, and network providers,
+turns the events into the shared event model, attributes them with the existing
+agent catalog, evaluates them with the existing policy engine, and stores
+redacted events in the existing SQLite queue.
+
+Nothing in this phase blocks a process, changes a file permission, or installs
+a WFP filter, minifilter, or kernel driver. If a policy bundle says
+`mode: enforce`, `shieldops-agent monitor` still evaluates it in observation
+mode. A matching deny rule is stored as `would_deny`.
+
+Linux collection is unchanged. macOS live monitoring is not implemented.
+
+## What is collected
+
+| Category | Mechanism | Collected | Not collected |
+|---|---|---|---|
+| Process | `Microsoft-Windows-Kernel-Process` `{22FB2CD6-0E7B-422B-A0C7-2FAD1FD0E716}`, events 1 and 2 | start and stop, PID, parent PID, creation FILETIME, image path | command line, Authenticode signer, thread start/stop, image load |
+| File | `Microsoft-Windows-Kernel-File` `{EDD08927-9CC4-4E65-B970-C2560FB5C289}` | read, write, create-new, delete, rename, when a path can be resolved and contains a watched marker | operations whose path cannot be resolved from FileKey/FileObject, paths with none of the markers, memory-mapped I/O that never emits a read or write event |
+| Network | `Microsoft-Windows-Kernel-Network` `{7DD42A49-5329-4832-8DFD-43D979153A88}`, TCP connect events 12 and 28, established events 15 and 31 | payload PID, destination address, destination port | DNS, listen, UDP, failed-connect event 17 (that template may omit the PID) |
+
+Watched path markers, applied after the path is resolved. Matching is
+case-insensitive and accepts `\` or `/`:
+
+`.ssh`, `.aws`, `.env`, `.gnupg`, `.kube`, `.docker`, `.netrc`, `git-credentials`,
+`gcloud`, `.azure`, `.bashrc`, `.zshrc`, `.profile`, `autostart`,
+`shieldops-agent`, `LaunchAgents`.
+
+A file operation whose path contains none of these strings is dropped. This
+list is incomplete on purpose.
+
+## Identity and schema
+
+Windows events use `source: etw`.
+
+- `actor.start_time` and process `start_time` are the creation FILETIME: 100 ns
+  intervals since 1601-01-01 UTC. They are not Linux nanoseconds since boot.
+- A PID plus that FILETIME identifies a process across PID reuse. A late stop
+  for an earlier process does not remove the process that now holds the PID.
+- Parent PID comes from the process-start event. A process that started before
+  the collector is seeded from a Toolhelp snapshot. If the parent was never
+  seen, attribution stays `unknown`.
+- `operation_result` distinguishes a TCP connect attempt (`attempted`) from an
+  established connection (`succeeded`). File deletes requested with SetDelete
+  are `attempted`; DeletePath and NameDelete are `succeeded`.
+- `collection_status` is `partial` when a process exit has no creation time.
+  A file event whose path cannot be resolved is counted in `unresolved_files`
+  and is not stored.
+- Optional schema fields are omitted on Linux events, so existing Linux JSON
+  stays the same. Schema version remains 1.
+
+NT device paths such as `\Device\HarddiskVolume3\Users\...` are rewritten to a
+drive path when `QueryDosDevice` can map the volume. A path that cannot be
+rewritten is stored as collected and may miss a `C:/Users/...` policy rule.
+
+## Requirements
+
+- Windows with the three kernel ETW providers above.
+- Starting the real-time session needs an elevated administrator token.
+  `SeSystemProfilePrivilege` can be enough on some hosts; this collector's
+  probe currently requires the administrator token and then attempts the
+  session. A failed start exits 2 and writes `running: false`.
+- If process, file, or network enablement fails, the session is stopped and
+  monitoring is not reported as healthy.
+- Default state directory on Windows is `%TEMP%\shieldops-agent` when the CLI
+  default is left unchanged.
+
+## Commands
+
+```powershell
+cd agent-security/daemon
+cargo build -p agentctl
+
+# Exit 2 if this process is not elevated.
+.\target\debug\shieldops-agent.exe monitor capabilities
+
+# Observation only, even if the policy says enforce. Run from an elevated shell.
+.\target\debug\shieldops-agent.exe monitor start `
+  --policy ../policies/examples/protect-secrets.yaml `
+  --db $env:TEMP\shieldops-agent.db `
+  --state-dir $env:TEMP\shieldops-agent
+
+.\target\debug\shieldops-agent.exe monitor status --state-dir $env:TEMP\shieldops-agent
+.\target\debug\shieldops-agent.exe monitor tail --db $env:TEMP\shieldops-agent.db
+.\target\debug\shieldops-agent.exe monitor stop --state-dir $env:TEMP\shieldops-agent
+```
+
+`monitor status` exits 2 when the status file claims the collector is running
+but the PID is gone, when the last run recorded an error, or when a required
+ETW source is not running.
+
+## Reliability
+
+- Startup writes `monitor.pid` and a status file. A required source failure
+  exits non-zero.
+- `monitor stop` writes `monitor.stop`. The loop drains the bounded queue, writes
+  `monitor.stopped`, and exits. If the process is still alive after 30 seconds,
+  stop terminates only that collector PID.
+- Event loss is the sum of ETW `EventsLost`, buffer-loss counters, and drops
+  from the 8192-event queue. An increase is audited as `events.lost`.
+- Malformed ETW records increment `malformed` and are not stored. They do not
+  panic the collector.
+- The file-name map is capped at 65536 entries. The oldest entry is dropped
+  when the cap is reached.
+- Restart after a clean stop starts a new session. A leftover session named
+  `ShieldOpsAgentObs` is stopped before the new session starts.
+
+## What was executed
+
+See [`PHASE-3-WINDOWS.md`](PHASE-3-WINDOWS.md). Live ETW collection, Windows
+permission behavior, and Windows overhead were not executed on the Linux host
+used to build this phase.

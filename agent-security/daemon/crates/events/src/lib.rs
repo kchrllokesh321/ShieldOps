@@ -216,6 +216,28 @@ pub enum Protocol {
     Udp,
 }
 
+/// Whether the operating system reported an attempt, a completed operation, or a failure.
+/// Older events omit this field. A missing value means the collector did not distinguish
+/// the two, which is the Linux observation behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationResult {
+    Attempted,
+    Succeeded,
+    Failed,
+    Unknown,
+}
+
+/// How completely this event was collected. `partial` means a required piece, such as a
+/// file path, could not be resolved and the stored fields should not be treated as a full
+/// observation of the operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectionStatus {
+    Complete,
+    Partial,
+}
+
 /// How sure the daemon is that an AI agent caused an event.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default,
@@ -303,6 +325,12 @@ pub struct Event {
     pub attribution: Option<Attribution>,
     #[serde(default)]
     pub source: Source,
+    /// Attempt versus completed operation, when the collector can tell them apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_result: Option<OperationResult>,
+    /// Whether every field the collector expects for this event was resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_status: Option<CollectionStatus>,
 }
 
 fn default_schema_version() -> u16 {

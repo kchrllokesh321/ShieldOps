@@ -41,6 +41,8 @@ fn event(kind: EventKind, object: Object) -> Event {
         object,
         attribution: None,
         source: Source::Replay,
+        operation_result: None,
+        collection_status: None,
     }
 }
 

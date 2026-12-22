@@ -523,6 +523,8 @@ rules:
                 ..Default::default()
             }),
             source: Source::Replay,
+            operation_result: None,
+            collection_status: None,
         }
     }
 
