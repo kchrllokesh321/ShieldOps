@@ -1,9 +1,10 @@
 # Phase H2 — Privilege separation
 
-Status: implemented. Linux checks on this host passed. Windows code compiles
-for `x86_64-pc-windows-gnu`. Live Windows ETW was not run on this Linux host.
-Monitoring remains observation only. This phase does not add blocking, WFP, a
-backend, or a dashboard. Phase H3 has not started.
+Status: implemented. Linux checks on this host passed. The elevated Windows
+`monitor_windows` tests passed on `2caf816`. Detached start, status, and stop
+on the default Windows paths are not recorded yet. Monitoring remains
+observation only. This phase does not add blocking, WFP, a backend, or a
+dashboard. Phase H3 has not started.
 
 ## What changed
 
@@ -73,10 +74,12 @@ unknown. An exited ancestor is not treated as `no_agent`.
 | Windows pull of `1f09cb1` | executed: checkout reached `1f09cb1` and `cargo build` succeeded |
 | Windows `monitor_windows` tests on `1f09cb1` | executed: 5 passed, 3 failed. Engine exited (2) because SQLite could not open the test queue: `unable to open database file` |
 | Fix so the shared queue directory keeps the engine directory ACE | compiled on the Linux host. Windows retest is not recorded yet |
+| Windows pull of `2caf816` | executed: checkout reached `2caf816` and `cargo build` succeeded |
+| Windows `monitor_windows` tests on `2caf816` | executed: 8 passed in 32.81s, including live collection, restart, audit, the engine administrator check, and clean stop. The unprivileged start case was not executed because the test process was elevated |
 
 ## What this run does not show
 
-- A passing live Windows ETW session after the process split.
-- That the Windows retest of the token, queue, and stop fixes passes.
+- A detached `monitor start`, `monitor status`, and `monitor stop` on the default Windows paths after `2caf816`.
+- The unprivileged start case. That case needs a process that is not elevated.
 - That the AppArmor profile loads and confines the engine.
 - Enforcement. Observation mode still does not block.
