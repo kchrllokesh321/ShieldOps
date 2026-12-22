@@ -150,4 +150,5 @@ unchanged.
 See [`PHASE-3-WINDOWS.md`](PHASE-3-WINDOWS.md). The Linux build host did not run
 ETW. The elevated live session, the automated Windows tests, the unprivileged
 start, and one idle sample from the Windows test machine are recorded there.
-Windows CI and overhead under load were not executed.
+Windows CI and overhead under load were not executed. The later H1 path and
+status checks are recorded in [`PHASE-H1-INTEGRITY.md`](PHASE-H1-INTEGRITY.md).

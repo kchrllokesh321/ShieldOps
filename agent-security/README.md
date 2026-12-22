@@ -17,6 +17,8 @@ here changes how `shieldops scan` builds or runs.
 > macOS live monitoring is not implemented. The Linux build host did not run
 > Windows ETW. The elevated live Windows session is recorded in
 > [`docs/ai-agent-security/PHASE-3-WINDOWS.md`](../docs/ai-agent-security/PHASE-3-WINDOWS.md).
+> Local path, status, and audit checks from Phase H1 are recorded in
+> [`docs/ai-agent-security/PHASE-H1-INTEGRITY.md`](../docs/ai-agent-security/PHASE-H1-INTEGRITY.md).
 
 ## What works today
 
