@@ -8,11 +8,22 @@
 
 use std::fs;
 use std::io::Read;
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, ExitStatus, Output};
+use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// Kernel ETW allows one session named `ShieldOpsAgentObs`. Live tests must
+/// not start two collectors at once.
+static ETW_LOCK: Mutex<()> = Mutex::new(());
+
+fn etw_guard() -> MutexGuard<'static, ()> {
+    ETW_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 fn bin() -> Command {
     Command::new(env!("CARGO_BIN_EXE_shieldops-agent"))
@@ -148,6 +159,7 @@ fn live_process_file_network_policy_redaction_restart_and_audit() {
         eprintln!("not executed: live Windows ETW test; administrator token required");
         return;
     }
+    let _etw = etw_guard();
     let dir = tempfile_dir();
     let work = dir.join("work");
     fs::create_dir_all(work.join(".ssh")).expect("workdir");
@@ -171,27 +183,14 @@ fn live_process_file_network_policy_redaction_restart_and_audit() {
     let state = dir.join("state");
     fs::create_dir_all(&state).expect("state");
     let mut child = start_monitor(&dir, &work, &db, &state, 12);
-    wait_ready(&state);
+    wait_ready(&state, child.id());
 
-    let script = format!(
-        "$p='{}'; Get-Content -Raw $p | Out-Null; try {{ $c = New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1', {port}); $c.Close() }} catch {{}}; Start-Process -FilePath '{}' -ArgumentList '/c','exit' -Wait",
-        secret.display(),
-        agent.display()
-    );
-    let ran = Command::new(&agent)
-        .args(["-NoProfile", "-Command", &script, fake])
-        .status();
-    // PowerShell copied to claude.exe accepts -Command. If the stand-in is not
-    // PowerShell, fall back to a cmd read of the watched file.
-    if ran.as_ref().map(|s| !s.success()).unwrap_or(true) {
-        let _ = Command::new(&agent)
-            .args(["/C", &format!("type \"{}\"", secret.display())])
-            .status();
-        let _ = std::net::TcpStream::connect(("127.0.0.1", port));
-    }
+    run_agent_workload(&agent, &secret, port);
 
     for _ in 0..20 {
-        let _ = Command::new(&agent).args(["/C", "exit"]).status();
+        let _ = Command::new(&agent)
+            .args(["-NoProfile", "-Command", "exit 0"])
+            .status();
     }
 
     let status = child.wait().expect("wait monitor");
@@ -249,7 +248,7 @@ fn live_process_file_network_policy_redaction_restart_and_audit() {
 
     // Restart after a clean stop.
     let mut again = start_monitor(&dir, &work, &db, &state, 3);
-    wait_ready(&state);
+    wait_ready(&state, again.id());
     let again_status = again.wait().expect("restart");
     assert!(again_status.success(), "restart failed");
 }
@@ -260,6 +259,7 @@ fn stop_command_shuts_down_cleanly() {
         eprintln!("not executed: Windows stop test; administrator token required");
         return;
     }
+    let _etw = etw_guard();
     let dir = tempfile_dir();
     let work = dir.join("work");
     fs::create_dir_all(&work).expect("work");
@@ -267,7 +267,7 @@ fn stop_command_shuts_down_cleanly() {
     let state = dir.join("state");
     fs::create_dir_all(&state).expect("state");
     let mut child = start_monitor(&dir, &work, &db, &state, 30);
-    wait_ready(&state);
+    wait_ready(&state, child.id());
     let stop = bin()
         .args([
             "monitor",
@@ -295,14 +295,9 @@ fn stop_command_shuts_down_cleanly() {
     );
 }
 
-fn start_monitor(
-    dir: &Path,
-    work: &Path,
-    db: &Path,
-    state: &Path,
-    secs: u64,
-) -> std::process::Child {
-    bin()
+fn start_monitor(dir: &Path, work: &Path, db: &Path, state: &Path, secs: u64) -> MonitorChild {
+    let _ = fs::remove_file(state.join("monitor.status.json"));
+    let child = bin()
         .args([
             "monitor",
             "start",
@@ -317,7 +312,52 @@ fn start_monitor(
             &secs.to_string(),
         ])
         .spawn()
-        .expect("monitor")
+        .expect("monitor");
+    MonitorChild { child }
+}
+
+/// Stops the collector if the test panics before the child exits. A leftover
+/// process would keep `ShieldOpsAgentObs` and stop the next test's session.
+struct MonitorChild {
+    child: Child,
+}
+
+impl MonitorChild {
+    fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        self.child.wait()
+    }
+}
+
+impl Drop for MonitorChild {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+fn run_agent_workload(agent: &Path, secret: &Path, port: u16) {
+    // `-Command` must be last. PowerShell treats later arguments as part of the
+    // command, which made Start-Process reject the fake key.
+    let script = format!(
+        "$p='{}'; Get-Content -Raw $p | Out-Null; $c = New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1', {port}); $c.Close()",
+        secret.display()
+    );
+    let ran = Command::new(agent)
+        .args(["-NoProfile", "-Command", &script])
+        .status();
+    if ran.as_ref().map(|s| s.success()).unwrap_or(false) {
+        return;
+    }
+    let _ = Command::new(agent)
+        .args(["/C", &format!("type \"{}\"", secret.display())])
+        .status();
+    let _ = TcpStream::connect(("127.0.0.1", port));
 }
 
 fn agent_binary() -> Option<PathBuf> {
@@ -329,22 +369,29 @@ fn agent_binary() -> Option<PathBuf> {
     cmd.exists().then_some(cmd)
 }
 
-fn wait_ready(state: &Path) {
+fn wait_ready(state: &Path, pid: u32) {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(15) {
         let path = state.join("monitor.status.json");
-        if path.exists() {
-            let text = fs::read_to_string(&path).unwrap_or_default();
-            if text.contains("\"running\": true") || text.contains("\"running\":true") {
+        if let Ok(text) = fs::read_to_string(&path)
+            && let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
+        {
+            let status_pid = value.get("pid").and_then(|pid| pid.as_u64());
+            let running = value.get("running").and_then(|flag| flag.as_bool());
+            if status_pid == Some(u64::from(pid)) && running == Some(true) {
                 return;
             }
-            if text.contains("\"running\": false") || text.contains("error") {
+            if status_pid == Some(u64::from(pid)) && running == Some(false) {
+                panic!("monitor did not become healthy:\n{text}");
+            }
+            if value.get("error").is_some() && status_pid.is_none_or(|seen| seen == u64::from(pid))
+            {
                 panic!("monitor did not become healthy:\n{text}");
             }
         }
         thread::sleep(Duration::from_millis(100));
     }
-    panic!("monitor did not write a healthy status");
+    panic!("monitor did not write a healthy status for pid {pid}");
 }
 
 fn tempfile_dir() -> PathBuf {
