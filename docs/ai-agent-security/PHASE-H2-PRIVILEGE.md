@@ -67,6 +67,7 @@ unknown. An exited ancestor is not treated as `no_agent`.
 | Windows `monitor stop` after `0ae5e99` | executed: graceful stop did not finish. The command used `taskkill` on supervisor pid 2596 |
 | Windows `monitor_windows` tests after `0ae5e99` | executed: 6 passed, 2 failed. `process_is_administrator` failed with `0x8007051D` because `CheckTokenMembership` needs an impersonation token. The live test failed with `engine exited; monitoring is not healthy` |
 | Fix for the token check, collector accept, queue file access, and engine stop | compiled on the Linux host. Windows retest is not recorded yet |
+| Windows pull of `ccfa525` | executed: pull succeeded. `cargo build` failed because `shieldops-agent.exe` was locked. The following start used the previous binary and failed with a sharing violation |
 
 ## What this run does not show
 

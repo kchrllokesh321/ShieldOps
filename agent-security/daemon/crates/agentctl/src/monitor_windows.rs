@@ -59,23 +59,24 @@ pub fn stop(state_dir: &Path) -> Result<ExitCode> {
     if !pid_is_alive(&pid) || !crate::integrity::process_is_monitor(&pid) {
         bail!("pid {pid} is not the ShieldOps monitor");
     }
+    let roles = status_role_pids(state_dir);
     fs::write(state_dir.join("monitor.stop"), b"stop\n")?;
     for _ in 0..300 {
         if !pid_is_alive(&pid) {
+            stop_role_processes(&roles);
             let _ = fs::remove_file(&pid_path);
             println!("monitor stopped");
             return Ok(ExitCode::SUCCESS);
         }
         thread::sleep(Duration::from_millis(100));
     }
-    // Fallback only for the collector named in the pid file. This is not policy enforcement.
+    // Fallback only for ShieldOps processes named by this monitor. This is not policy enforcement.
     if let Ok(raw) = pid.parse::<u32>() {
-        let _ = std::process::Command::new("taskkill")
-            .args(["/PID", &raw.to_string(), "/F"])
-            .status();
+        taskkill_monitor(raw);
     }
+    stop_role_processes(&roles);
     for _ in 0..20 {
-        if !pid_is_alive(&pid) {
+        if !pid_is_alive(&pid) && roles_stopped(&roles) {
             let _ = fs::remove_file(&pid_path);
             println!("monitor stopped");
             return Ok(ExitCode::SUCCESS);
@@ -774,4 +775,48 @@ fn write_status(dir: &Path, value: &serde_json::Value) -> Result<()> {
 
 fn pid_is_alive(pid: &str) -> bool {
     pid.parse::<u32>().ok().is_some_and(pid_alive)
+}
+
+struct RolePids {
+    collector: Option<u32>,
+    engine: Option<u32>,
+}
+
+fn status_role_pids(state_dir: &Path) -> RolePids {
+    let Ok(text) = fs::read_to_string(state_dir.join("monitor.status.json")) else {
+        return RolePids {
+            collector: None,
+            engine: None,
+        };
+    };
+    let value = serde_json::from_str::<serde_json::Value>(&text).unwrap_or(serde_json::json!({}));
+    RolePids {
+        collector: value
+            .get("collector_pid")
+            .and_then(|pid| pid.as_u64())
+            .map(|pid| pid as u32),
+        engine: value
+            .get("engine_pid")
+            .and_then(|pid| pid.as_u64())
+            .map(|pid| pid as u32),
+    }
+}
+
+fn roles_stopped(roles: &RolePids) -> bool {
+    roles.collector.is_none_or(|pid| !pid_alive(pid))
+        && roles.engine.is_none_or(|pid| !pid_alive(pid))
+}
+
+fn stop_role_processes(roles: &RolePids) {
+    for pid in [roles.collector, roles.engine].into_iter().flatten() {
+        if pid_alive(pid) && crate::integrity::process_is_monitor(&pid.to_string()) {
+            taskkill_monitor(pid);
+        }
+    }
+}
+
+fn taskkill_monitor(pid: u32) {
+    let _ = std::process::Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/F"])
+        .status();
 }

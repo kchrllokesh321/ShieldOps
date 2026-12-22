@@ -106,7 +106,12 @@ pub fn stage_engine_executable(state_dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     crate::acl::protect_admin_path(&dir)?;
     let dest = dir.join("shieldops-agent.exe");
-    std::fs::copy(&source, &dest).map_err(|e| e.to_string())?;
+    std::fs::copy(&source, &dest).map_err(|e| {
+        format!(
+            "cannot replace {}: {e}. A previous engine process may still be running",
+            dest.display()
+        )
+    })?;
     crate::acl::protect_admin_path(&dest)?;
     crate::acl::grant_engine_ace(&dir, 0x0012_00A9, true)?;
     crate::acl::grant_engine_ace(&dest, 0x0012_00A9, false)?;
