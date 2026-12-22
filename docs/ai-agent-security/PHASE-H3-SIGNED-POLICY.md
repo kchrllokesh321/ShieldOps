@@ -1,6 +1,6 @@
 # Phase H3 — Signed policy, identity, and audit export
 
-Status: implemented on the Linux host. Linux checks passed. The Windows GNU
+Status: implemented in `7b49bd1`. Linux checks passed. The Windows GNU
 build linked. The elevated Windows retest has not been run yet. Monitoring
 remains observation only. This phase does not add blocking, WFP, a backend, or
 a dashboard. Phase H4 has not started.
