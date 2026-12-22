@@ -132,6 +132,88 @@ fn stale_status_is_not_reported_as_running() {
 }
 
 #[test]
+fn forged_status_and_lost_events_are_not_healthy() {
+    let dir = tempfile_dir();
+    let forged = format!(
+        r#"{{"running":true,"pid":{},"lost":0,"events_seen":3}}"#,
+        std::process::id()
+    );
+    fs::write(dir.join("monitor.status.json"), forged).expect("status");
+    let out = bin()
+        .args([
+            "monitor",
+            "status",
+            "--state-dir",
+            dir.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("status");
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("collector process is not running"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+
+    fs::write(
+        dir.join("monitor.status.json"),
+        r#"{"running":true,"pid":1,"lost":4,"events_seen":3}"#,
+    )
+    .expect("status");
+    let lost = bin()
+        .args([
+            "monitor",
+            "status",
+            "--state-dir",
+            dir.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("status");
+    assert_eq!(lost.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&lost.stdout).contains("event loss was recorded"),
+        "{}",
+        String::from_utf8_lossy(&lost.stdout)
+    );
+}
+
+#[test]
+fn stop_does_not_signal_an_unrelated_pid() {
+    let dir = tempfile_dir();
+    let mut child = Command::new("ping")
+        .args(["-n", "20", "127.0.0.1"])
+        .spawn()
+        .expect("ping");
+    fs::write(dir.join("monitor.pid"), format!("{}\n", child.id())).expect("pid");
+    let out = bin()
+        .args([
+            "monitor",
+            "stop",
+            "--state-dir",
+            dir.to_str().expect("state"),
+        ])
+        .output()
+        .expect("stop");
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("not the ShieldOps monitor"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(
+        child.try_wait().expect("wait").is_none(),
+        "unrelated process was signaled"
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
 fn capabilities_reports_windows_probe() {
     let out = bin()
         .args(["monitor", "capabilities"])
@@ -160,7 +242,7 @@ fn live_process_file_network_policy_redaction_restart_and_audit() {
         return;
     }
     let _etw = etw_guard();
-    let dir = tempfile_dir();
+    let dir = protected_dir();
     let work = dir.join("work");
     fs::create_dir_all(work.join(".ssh")).expect("workdir");
     let fake = "sk-ant-api03-FakeExampleKeyNotReal0123456789";
@@ -260,7 +342,7 @@ fn stop_command_shuts_down_cleanly() {
         return;
     }
     let _etw = etw_guard();
-    let dir = tempfile_dir();
+    let dir = protected_dir();
     let work = dir.join("work");
     fs::create_dir_all(&work).expect("work");
     let db = dir.join("q.db");
@@ -392,6 +474,20 @@ fn wait_ready(state: &Path, pid: u32) {
         thread::sleep(Duration::from_millis(100));
     }
     panic!("monitor did not write a healthy status for pid {pid}");
+}
+
+fn protected_dir() -> PathBuf {
+    let dir = PathBuf::from(r"C:\ProgramData\ShieldOps\h1-test").join(format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("test")
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).expect("test");
+    platform_windows::protect_admin_path(&dir).expect("protect test directory");
+    dir
 }
 
 fn tempfile_dir() -> PathBuf {

@@ -1,0 +1,217 @@
+//! Administrator-only file checks for the Windows monitor state.
+
+#![cfg(windows)]
+
+use std::path::Path;
+use windows::Win32::Foundation::{HLOCAL, LocalFree};
+use windows::Win32::Security::Authorization::{
+    EXPLICIT_ACCESS_W, GetNamedSecurityInfoW, SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW,
+    SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
+};
+use windows::Win32::Security::{
+    ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, CreateWellKnownSid,
+    DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation, OBJECT_SECURITY_INFORMATION,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID,
+    SUB_CONTAINERS_AND_OBJECTS_INHERIT, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+};
+use windows::core::PCWSTR;
+
+const WRITE_MASK: u32 = 0x0000_0002 // FILE_WRITE_DATA
+    | 0x0000_0004 // FILE_APPEND_DATA
+    | 0x0000_0010 // FILE_WRITE_EA
+    | 0x0000_0040 // FILE_DELETE_CHILD
+    | 0x0000_0100 // FILE_WRITE_ATTRIBUTES
+    | 0x0001_0000 // DELETE
+    | 0x0004_0000 // WRITE_DAC
+    | 0x0008_0000 // WRITE_OWNER
+    | 0x1000_0000 // GENERIC_ALL
+    | 0x4000_0000; // GENERIC_WRITE
+
+pub fn protect_admin_path(path: &Path) -> Result<(), String> {
+    let wide = wide(path);
+    unsafe {
+        let admin = well_known(WinBuiltinAdministratorsSid)?;
+        let system = well_known(WinLocalSystemSid)?;
+        enable_owner_privileges()?;
+        let directory = path.is_dir();
+        let entries = [explicit(&admin, directory), explicit(&system, directory)];
+        let mut acl = std::ptr::null_mut();
+        let set = SetEntriesInAclW(Some(&entries), None, &mut acl);
+        if set.0 != 0 {
+            return Err(format!("SetEntriesInAclW failed: {}", set.0));
+        }
+        let status = SetNamedSecurityInfoW(
+            PCWSTR(wide.as_ptr()),
+            SE_FILE_OBJECT,
+            OBJECT_SECURITY_INFORMATION(
+                OWNER_SECURITY_INFORMATION.0
+                    | DACL_SECURITY_INFORMATION.0
+                    | PROTECTED_DACL_SECURITY_INFORMATION.0,
+            ),
+            Some(PSID(admin.as_ptr() as *mut _)),
+            None,
+            Some(acl),
+            None,
+        );
+        let _ = LocalFree(Some(HLOCAL(acl as *mut _)));
+        if status.0 != 0 {
+            return Err(format!("SetNamedSecurityInfoW failed: {}", status.0));
+        }
+    }
+    admin_path_ok(path)
+}
+
+pub fn admin_path_ok(path: &Path) -> Result<(), String> {
+    let wide = wide(path);
+    unsafe {
+        let mut owner = PSID::default();
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut descriptor = windows::Win32::Security::PSECURITY_DESCRIPTOR::default();
+        let status = GetNamedSecurityInfoW(
+            PCWSTR(wide.as_ptr()),
+            SE_FILE_OBJECT,
+            OBJECT_SECURITY_INFORMATION(OWNER_SECURITY_INFORMATION.0 | DACL_SECURITY_INFORMATION.0),
+            Some(&mut owner),
+            None,
+            Some(&mut dacl),
+            None,
+            &mut descriptor,
+        );
+        if status.0 != 0 {
+            return Err(format!(
+                "cannot read security descriptor for {}",
+                path.display()
+            ));
+        }
+        let admin = well_known(WinBuiltinAdministratorsSid)?;
+        let system = well_known(WinLocalSystemSid)?;
+        let owner_ok = EqualSid(owner, PSID(admin.as_ptr() as *mut _)).is_ok()
+            || EqualSid(owner, PSID(system.as_ptr() as *mut _)).is_ok();
+        let mut problem = None;
+        if !owner_ok {
+            problem = Some(format!(
+                "{} is not owned by Administrators or SYSTEM",
+                path.display()
+            ));
+        } else if dacl.is_null() {
+            problem = Some(format!("{} has no DACL", path.display()));
+        } else if let Err(reason) = dacl_grants_write(dacl, &admin, &system) {
+            problem = Some(format!("{} {reason}", path.display()));
+        }
+        let _ = LocalFree(Some(HLOCAL(descriptor.0)));
+        match problem {
+            Some(reason) => Err(reason),
+            None => Ok(()),
+        }
+    }
+}
+
+unsafe fn dacl_grants_write(dacl: *mut ACL, admin: &[u8], system: &[u8]) -> Result<(), String> {
+    let mut info = ACL_SIZE_INFORMATION::default();
+    unsafe {
+        GetAclInformation(
+            dacl,
+            &mut info as *mut _ as *mut _,
+            std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+            AclSizeInformation,
+        )
+        .map_err(|e| format!("GetAclInformation failed: {e}"))?;
+        for index in 0..info.AceCount {
+            let mut ace = std::ptr::null_mut();
+            GetAce(dacl, index, &mut ace).map_err(|e| format!("GetAce failed: {e}"))?;
+            let header = &*(ace as *const ACE_HEADER);
+            if header.AceType != 0 {
+                continue;
+            }
+            let allowed = &*(ace as *const windows::Win32::Security::ACCESS_ALLOWED_ACE);
+            if allowed.Mask & WRITE_MASK == 0 {
+                continue;
+            }
+            let sid = PSID(&allowed.SidStart as *const u32 as *mut _);
+            let trusted = EqualSid(sid, PSID(admin.as_ptr() as *mut _)).is_ok()
+                || EqualSid(sid, PSID(system.as_ptr() as *mut _)).is_ok();
+            if !trusted {
+                return Err("grants write access to a non-administrator".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+unsafe fn well_known(
+    kind: windows::Win32::Security::WELL_KNOWN_SID_TYPE,
+) -> Result<Vec<u8>, String> {
+    let mut sid = vec![0u8; 68];
+    let mut len = sid.len() as u32;
+    unsafe {
+        CreateWellKnownSid(kind, None, Some(PSID(sid.as_mut_ptr() as *mut _)), &mut len)
+            .map_err(|e| format!("CreateWellKnownSid failed: {e}"))?;
+    }
+    sid.truncate(len as usize);
+    Ok(sid)
+}
+
+fn enable_owner_privileges() -> Result<(), String> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
+    use windows::Win32::Security::{
+        AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
+        SE_RESTORE_NAME, SE_TAKE_OWNERSHIP_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+        TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut token,
+        )
+        .map_err(|e| format!("OpenProcessToken failed: {e}"))?;
+        let result = (|| {
+            for name in [SE_TAKE_OWNERSHIP_NAME, SE_RESTORE_NAME] {
+                let mut luid = LUID::default();
+                LookupPrivilegeValueW(windows::core::PCWSTR::null(), name, &mut luid)
+                    .map_err(|e| format!("LookupPrivilegeValueW failed: {e}"))?;
+                let privileges = TOKEN_PRIVILEGES {
+                    PrivilegeCount: 1,
+                    Privileges: [LUID_AND_ATTRIBUTES {
+                        Luid: luid,
+                        Attributes: SE_PRIVILEGE_ENABLED,
+                    }],
+                };
+                AdjustTokenPrivileges(token, false, Some(&privileges), 0, None, None)
+                    .map_err(|e| format!("AdjustTokenPrivileges failed: {e}"))?;
+            }
+            Ok(())
+        })();
+        let _ = CloseHandle(token);
+        result
+    }
+}
+
+fn explicit(sid: &[u8], directory: bool) -> EXPLICIT_ACCESS_W {
+    EXPLICIT_ACCESS_W {
+        grfAccessPermissions: 0x001F_01FF, // FILE_ALL_ACCESS
+        grfAccessMode: SET_ACCESS,
+        grfInheritance: if directory {
+            SUB_CONTAINERS_AND_OBJECTS_INHERIT
+        } else {
+            windows::Win32::Security::ACE_FLAGS(0)
+        },
+        Trustee: TRUSTEE_W {
+            TrusteeForm: TRUSTEE_IS_SID,
+            TrusteeType: TRUSTEE_IS_WELL_KNOWN_GROUP,
+            ptstrName: windows::core::PWSTR(sid.as_ptr() as *mut u16),
+            ..Default::default()
+        },
+    }
+}
+
+fn wide(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}

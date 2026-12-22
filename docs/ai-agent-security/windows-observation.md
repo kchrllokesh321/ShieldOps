@@ -69,8 +69,11 @@ rewritten is stored as collected and may miss a `C:/Users/...` policy rule.
   session. A failed start exits 2 and writes `running: false`.
 - If process, file, or network enablement fails, the session is stopped and
   monitoring is not reported as healthy.
-- Default state directory on Windows is `%TEMP%\shieldops-agent` when the CLI
-  default is left unchanged.
+- Default state directory and database are `C:\ProgramData\ShieldOps\Agent`.
+  `monitor start` refuses a state directory, database, or policy under `%TEMP%`
+  or another user-writable temporary directory. The policy file must be copied
+  into an administrator-owned directory before start. An elevated start sets the
+  owner to Administrators and limits write access to Administrators and SYSTEM.
 
 ## Commands
 
@@ -82,19 +85,31 @@ cargo build -p agentctl
 .\target\debug\shieldops-agent.exe monitor capabilities
 
 # Observation only, even if the policy says enforce. Run from an elevated shell.
-.\target\debug\shieldops-agent.exe monitor start `
-  --policy ../policies/examples/protect-secrets.yaml `
-  --db $env:TEMP\shieldops-agent.db `
-  --state-dir $env:TEMP\shieldops-agent
+# Copy the policy into the administrator-owned directory before starting.
+New-Item -ItemType Directory -Force -Path C:\ProgramData\ShieldOps\Agent | Out-Null
+Copy-Item ..\policies\examples\protect-secrets.yaml C:\ProgramData\ShieldOps\Agent\policy.yaml
 
-.\target\debug\shieldops-agent.exe monitor status --state-dir $env:TEMP\shieldops-agent
-.\target\debug\shieldops-agent.exe monitor tail --db $env:TEMP\shieldops-agent.db
-.\target\debug\shieldops-agent.exe monitor stop --state-dir $env:TEMP\shieldops-agent
+.\target\debug\shieldops-agent.exe monitor start `
+  --policy C:\ProgramData\ShieldOps\Agent\policy.yaml `
+  --db C:\ProgramData\ShieldOps\Agent\queue.db `
+  --state-dir C:\ProgramData\ShieldOps\Agent
+
+.\target\debug\shieldops-agent.exe monitor status --state-dir C:\ProgramData\ShieldOps\Agent
+.\target\debug\shieldops-agent.exe monitor tail --db C:\ProgramData\ShieldOps\Agent\queue.db
+.\target\debug\shieldops-agent.exe monitor stop --state-dir C:\ProgramData\ShieldOps\Agent
 ```
 
 `monitor status` exits 2 when the status file claims the collector is running
-but the PID is gone, when the last run recorded an error, or when a required
-ETW source is not running.
+but the PID is gone or is not `shieldops-agent.exe`, when `lost` is greater
+than 0, when the last run recorded an error, or when a required ETW source is
+not running. `monitor stop` writes the stop file only after confirming that the
+PID is the monitor.
+
+A policy version that is not newer than the stored policy is rejected. The
+monitor keeps the last accepted policy, or exits if none is stored. The hash
+chain records a hash of each stored event body. Editing `events.body` fails
+`queue verify`. The chain is not tamper-proof against a writer who can rewrite
+the database and recompute the hashes.
 
 `events_seen` counts observations delivered to the monitor loop. It is not the
 number of stored events. `monitor status` includes a `diagnostics` object with

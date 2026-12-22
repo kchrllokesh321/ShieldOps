@@ -50,15 +50,18 @@ cargo build -p agentctl
 ./target/debug/shieldops-agent monitor capabilities
 
 # Observation only, even if the policy says enforce.
-sudo ./target/debug/shieldops-agent monitor start \
-  --policy ../policies/examples/protect-secrets.yaml \
-  --db /tmp/shieldops-agent.db \
-  --state-dir /tmp/shieldops-agent
+sudo install -d -m 0700 /etc/shieldops-agent /var/lib/shieldops-agent /run/shieldops-agent
+sudo install -m 0600 ../policies/examples/protect-secrets.yaml /etc/shieldops-agent/policy.yaml
 
-./target/debug/shieldops-agent monitor status --state-dir /tmp/shieldops-agent
-sudo ./target/debug/shieldops-agent monitor tail --db /tmp/shieldops-agent.db
-sudo ./target/debug/shieldops-agent monitor stop --state-dir /tmp/shieldops-agent
-sudo ./target/debug/shieldops-agent queue verify --db /tmp/shieldops-agent.db
+sudo ./target/debug/shieldops-agent monitor start \
+  --policy /etc/shieldops-agent/policy.yaml \
+  --db /var/lib/shieldops-agent/queue.db \
+  --state-dir /run/shieldops-agent
+
+sudo ./target/debug/shieldops-agent monitor status --state-dir /run/shieldops-agent
+sudo ./target/debug/shieldops-agent monitor tail --db /var/lib/shieldops-agent/queue.db
+sudo ./target/debug/shieldops-agent monitor stop --state-dir /run/shieldops-agent
+sudo ./target/debug/shieldops-agent queue verify --db /var/lib/shieldops-agent/queue.db
 ```
 
 `monitor start` detaches. `--foreground` keeps it in the terminal.
@@ -156,3 +159,16 @@ That is one machine and one workload. It is not a budget for every distribution.
   secret that never appears in argv or in a collected path is not redacted
   because it was never collected.
 - Cloud-side agent actions are not visible. Only this host's hooked syscalls are.
+- State, database, and policy paths must be root-owned and not writable by group
+  or other. `/tmp` and `/var/tmp` are refused. The state directory is created
+  mode `0700`.
+- `monitor status` exits 2 when the status file claims the collector is running
+  but the PID is not the monitor, when `lost` is greater than 0, or when a
+  required tracepoint is not attached.
+- `monitor stop` signals a PID only after confirming that process is
+  `shieldops-agent` running a `monitor` command.
+- A policy version that is not newer than the stored policy is rejected. The
+  monitor keeps the last accepted policy, or exits if none is stored.
+- The hash chain records a hash of each stored event body. Editing `events.body`
+  fails `queue verify`. The chain is not tamper-proof against a writer who can
+  rewrite the database and recompute the hashes.

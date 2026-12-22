@@ -97,15 +97,18 @@ shieldops-agent policy evaluate --policy my-policy.yaml --events recorded.jsonl 
 # Try the redactor
 echo 'curl -H "Authorization: Bearer abcdefgh12345678" https://u:pw@host/' | shieldops-agent redact
 
-# Linux observation (root). Does not block.
-sudo shieldops-agent monitor start --policy ../policies/examples/protect-secrets.yaml \
-  --db /tmp/shieldops-agent.db --state-dir /tmp/shieldops-agent
-shieldops-agent monitor status --state-dir /tmp/shieldops-agent
-sudo shieldops-agent monitor stop --state-dir /tmp/shieldops-agent
+# Linux observation (root). Does not block. Copy the policy into the root-owned directory first.
+sudo install -d -m 0700 /etc/shieldops-agent /var/lib/shieldops-agent /run/shieldops-agent
+sudo install -m 0600 ../policies/examples/protect-secrets.yaml /etc/shieldops-agent/policy.yaml
+sudo shieldops-agent monitor start --policy /etc/shieldops-agent/policy.yaml \
+  --db /var/lib/shieldops-agent/queue.db --state-dir /run/shieldops-agent
+sudo shieldops-agent monitor status --state-dir /run/shieldops-agent
+sudo shieldops-agent monitor stop --state-dir /run/shieldops-agent
 
-# Windows observation (elevated shell). Does not block.
-shieldops-agent monitor start --policy ../policies/examples/protect-secrets.yaml \
-  --db %TEMP%\shieldops-agent.db --state-dir %TEMP%\shieldops-agent
+# Windows observation (elevated shell). Does not block. Copy the policy first.
+# monitor start refuses %TEMP% and any policy a non-administrator can rewrite.
+shieldops-agent monitor start --policy C:\ProgramData\ShieldOps\Agent\policy.yaml \
+  --db C:\ProgramData\ShieldOps\Agent\queue.db --state-dir C:\ProgramData\ShieldOps\Agent
 ```
 
 Exit codes: `0` success, `2` usage or input error, `3` a `--fail-on` outcome occurred,

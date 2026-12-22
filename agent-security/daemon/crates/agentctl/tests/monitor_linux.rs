@@ -4,6 +4,7 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::thread;
@@ -26,30 +27,15 @@ fn is_root() -> bool {
 }
 
 fn policy(dir: &Path) -> PathBuf {
+    policy_version(dir, 1)
+}
+
+fn policy_version(dir: &Path, version: u64) -> PathBuf {
     let path = dir.join("policy.yaml");
-    fs::write(
-        &path,
-        r#"
-schema_version: 1
-policy_id: live-test
-version: 1
-mode: enforce
-rules:
-  - id: cred
-    subjects: { agents: ["*"] }
-    actions: [file.read]
-    objects: { paths: ["/tmp/shieldops-live-test/.ssh/**"] }
-    effect: deny
-    severity: HIGH
-  - id: net
-    subjects: { agents: ["*"] }
-    actions: [net.connect]
-    objects: { cidrs: ["1.1.1.1/32"], ports: [443] }
-    effect: alert
-    severity: MEDIUM
-"#,
-    )
-    .expect("policy");
+    let body = format!(
+        "schema_version: 1\npolicy_id: live-test\nversion: {version}\nmode: enforce\nrules:\n  - id: cred\n    subjects: {{ agents: [\"*\"] }}\n    actions: [file.read]\n    objects: {{ paths: [\"/tmp/shieldops-live-test/.ssh/**\"] }}\n    effect: deny\n    severity: HIGH\n  - id: net\n    subjects: {{ agents: [\"*\"] }}\n    actions: [net.connect]\n    objects: {{ cidrs: [\"1.1.1.1/32\"], ports: [443] }}\n    effect: alert\n    severity: MEDIUM\n"
+    );
+    fs::write(&path, body).expect("policy");
     path
 }
 
@@ -114,6 +100,187 @@ fn stale_status_is_not_reported_as_running() {
         stdout.contains("collector process is not running"),
         "{stdout}"
     );
+}
+
+#[test]
+fn forged_status_and_lost_events_are_not_healthy() {
+    let dir = tempfile_dir();
+    let forged = format!(
+        r#"{{"running":true,"pid":{},"lost":0,"events_seen":3}}"#,
+        std::process::id()
+    );
+    fs::write(dir.join("monitor.status.json"), forged).expect("status");
+    let out = bin()
+        .args([
+            "monitor",
+            "status",
+            "--state-dir",
+            dir.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("status");
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("collector process is not running"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+
+    fs::write(
+        dir.join("monitor.status.json"),
+        r#"{"running":true,"pid":1,"lost":4,"events_seen":3}"#,
+    )
+    .expect("status");
+    let lost = bin()
+        .args([
+            "monitor",
+            "status",
+            "--state-dir",
+            dir.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("status");
+    assert_eq!(lost.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&lost.stdout).contains("event loss was recorded"),
+        "{}",
+        String::from_utf8_lossy(&lost.stdout)
+    );
+}
+
+#[test]
+fn stop_does_not_signal_an_unrelated_pid() {
+    let dir = tempfile_dir();
+    let mut child = Command::new("sleep").arg("30").spawn().expect("sleep");
+    fs::write(dir.join("monitor.pid"), format!("{}\n", child.id())).expect("pid");
+    let out = bin()
+        .args([
+            "monitor",
+            "stop",
+            "--state-dir",
+            dir.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("stop");
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("not the ShieldOps monitor"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(
+        child.try_wait().expect("wait").is_none(),
+        "unrelated process was signaled"
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn root_refuses_temporary_paths_and_keeps_the_accepted_policy() {
+    if !ready() {
+        eprintln!("skipping path and policy integrity test: need root and attachable tracepoints");
+        return;
+    }
+    let temp = std::env::temp_dir().join(format!("shieldops-h1-temp-{}", std::process::id()));
+    fs::create_dir_all(&temp).expect("temp");
+    let refused = bin()
+        .args([
+            "monitor",
+            "start",
+            "--foreground",
+            "--policy",
+            policy(&temp).to_str().expect("policy"),
+            "--db",
+            temp.join("q.db").to_str().expect("db"),
+            "--state-dir",
+            temp.to_str().expect("state"),
+            "--duration-secs",
+            "1",
+        ])
+        .output()
+        .expect("start");
+    assert_eq!(refused.status.code(), Some(2), "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains("temporary directory"),
+        "{}",
+        stderr(&refused)
+    );
+
+    let dir = tempfile_dir();
+    let state = dir.join("state");
+    fs::create_dir_all(&state).expect("state");
+    let db = dir.join("q.db");
+    let newer = policy_version(&dir, 2);
+    let first = bin()
+        .args([
+            "monitor",
+            "start",
+            "--foreground",
+            "--policy",
+            newer.to_str().expect("policy"),
+            "--db",
+            db.to_str().expect("db"),
+            "--state-dir",
+            state.to_str().expect("state"),
+            "--duration-secs",
+            "1",
+        ])
+        .output()
+        .expect("start");
+    assert!(first.status.success(), "{}", stderr(&first));
+
+    let older = policy_version(&dir, 1);
+    let second = bin()
+        .args([
+            "monitor",
+            "start",
+            "--foreground",
+            "--policy",
+            older.to_str().expect("policy"),
+            "--db",
+            db.to_str().expect("db"),
+            "--state-dir",
+            state.to_str().expect("state"),
+            "--duration-secs",
+            "1",
+        ])
+        .output()
+        .expect("restart");
+    assert!(second.status.success(), "{}", stderr(&second));
+    assert!(
+        stderr(&second).contains("kept active policy"),
+        "{}",
+        stderr(&second)
+    );
+    let active = sqlite_count(
+        &db,
+        "SELECT version FROM policy_cache WHERE slot = 'active'",
+    );
+    assert_eq!(active, 2, "rejected rollback replaced the accepted policy");
+    let rejected = sqlite_count(
+        &db,
+        "SELECT COUNT(*) FROM audit_chain WHERE record_type = 'policy.rejected'",
+    );
+    assert!(rejected >= 1, "rollback was not audited");
+
+    let mode = fs::metadata(&state).expect("meta").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+    let denied = Command::new("runuser")
+        .args(["-u", "ubuntu", "--", "touch"])
+        .arg(state.join("monitor.stop"))
+        .output()
+        .expect("runuser");
+    assert!(
+        !denied.status.success(),
+        "unprivileged write of monitor.stop succeeded"
+    );
+    let _ = fs::remove_dir_all(&temp);
 }
 
 #[test]
@@ -288,7 +455,12 @@ fn wait_ready(state: &Path) {
 }
 
 fn tempfile_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("shieldops-mon-{}", std::process::id()));
+    let root = if is_root() {
+        PathBuf::from("/var/lib/shieldops-h1-test")
+    } else {
+        std::env::temp_dir()
+    };
+    let dir = root.join(format!("shieldops-mon-{}", std::process::id()));
     let dir = dir.join(format!(
         "{}",
         std::time::SystemTime::now()
@@ -302,6 +474,11 @@ fn tempfile_dir() -> PathBuf {
 
 fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+fn sqlite_count(db: &Path, sql: &str) -> i64 {
+    let conn = rusqlite::Connection::open(db).expect("open db");
+    conn.query_row(sql, [], |row| row.get(0)).expect("count")
 }
 
 fn sqlite_decisions(db: &Path) -> Vec<String> {

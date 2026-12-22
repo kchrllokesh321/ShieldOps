@@ -1,9 +1,10 @@
 //! Local SQLite event queue and hash-chained audit log.
 //!
 //! * Events and decisions are stored after redaction; nothing here ever sees a raw secret.
-//! * Every recorded decision, policy change and eviction is appended to `audit_chain`, where
-//!   `hash_n = SHA-256(hash_{n-1} ‖ seq ‖ type ‖ body)`. [`Queue::verify_chain`] (and later
-//!   the backend) detects edits, deletions and reordering.
+//! * Every recorded event hash, decision, policy change and eviction is appended to `audit_chain`,
+//!   where `hash_n = SHA-256(hash_{n-1} ‖ seq ‖ type ‖ body)`. [`Queue::verify_chain`] (and later
+//!   the backend) detects edits, deletions and reordering. The chain is not tamper-proof against a
+//!   writer who can rewrite the database and recompute every hash.
 //! * Policies are accepted only with a strictly increasing version (rollback protection).
 //! * Size is bounded: low-value events are evicted first and the eviction itself is audited.
 
@@ -143,7 +144,9 @@ impl Queue {
             )?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
-        Ok(Queue { conn, cfg })
+        let queue = Queue { conn, cfg };
+        queue.reseal_event_hashes()?;
+        Ok(queue)
     }
 
     /// Store an (already redacted) event and, optionally, the decision made for it.
@@ -151,6 +154,7 @@ impl Queue {
         let cap = self.cfg.max_events;
         let tx = self.conn.transaction()?;
         let attribution = event.attribution.clone().unwrap_or_default();
+        let body = serde_json::to_string(event)?;
         tx.execute(
             "INSERT OR REPLACE INTO events (id, ts_ms, kind, agent_id, confidence, priority, body)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -161,8 +165,14 @@ impl Queue {
                 attribution.agent_id,
                 attribution.confidence.as_str(),
                 priority(decision),
-                serde_json::to_string(event)?,
+                body,
             ],
+        )?;
+        let digest = hex::encode(Sha256::digest(body.as_bytes()));
+        append(
+            &tx,
+            "event",
+            &serde_json::json!({"id": event.id.to_string(), "sha256": digest}).to_string(),
         )?;
         if let Some(d) = decision {
             let body = serde_json::to_string(d)?;
@@ -340,6 +350,10 @@ impl Queue {
         drop(rows);
         drop(stmt);
 
+        if let Some(report) = self.verify_event_hashes(&prev, records)? {
+            return Ok(report);
+        }
+
         let mut stmt = self.conn.prepare(
             "SELECT d.chain_seq, d.body, c.body FROM decisions d LEFT JOIN audit_chain c ON c.seq = d.chain_seq",
         )?;
@@ -388,6 +402,111 @@ impl Queue {
     /// Escape hatch for tamper tests and tooling; not used by the daemon.
     pub fn connection(&self) -> &Connection {
         &self.conn
+    }
+
+    fn verify_event_hashes(&self, head: &[u8], records: u64) -> Result<Option<ChainReport>> {
+        let mut latest = std::collections::HashMap::new();
+        let mut stmt = self
+            .conn
+            .prepare("SELECT body FROM audit_chain WHERE record_type = 'event' ORDER BY seq")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        for row in rows {
+            let value: serde_json::Value = serde_json::from_str(&row?)?;
+            let id = value
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let sha = value
+                .get("sha256")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            latest.insert(id, sha);
+        }
+        let mut events = self.conn.prepare("SELECT id, body FROM events")?;
+        let rows =
+            events.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (id, body) = row?;
+            let digest = hex::encode(Sha256::digest(body.as_bytes()));
+            if latest.get(&id) != Some(&digest) {
+                return Ok(Some(ChainReport {
+                    records,
+                    ok: false,
+                    first_bad_seq: None,
+                    problem: Some(format!("event {id} does not match its audit hash")),
+                    head: hex::encode(head),
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Older databases stored events outside the hash chain. If the existing
+    /// chain still verifies, record a hash of each current event body once.
+    fn reseal_event_hashes(&self) -> Result<()> {
+        let hashed: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM audit_chain WHERE record_type = 'event'",
+            [],
+            |r| r.get(0),
+        )?;
+        let events: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))?;
+        if hashed > 0 || events == 0 {
+            return Ok(());
+        }
+        if !self.chain_links_ok()? {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let bodies: Vec<(String, String)> = {
+            let mut stmt = tx.prepare("SELECT id, body FROM events")?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<std::result::Result<_, _>>()?
+        };
+        for (id, body) in &bodies {
+            let digest = hex::encode(Sha256::digest(body.as_bytes()));
+            append(
+                &tx,
+                "event",
+                &serde_json::json!({"id": id, "sha256": digest}).to_string(),
+            )?;
+        }
+        append(
+            &tx,
+            "events.resealed",
+            &serde_json::json!({"count": bodies.len()}).to_string(),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn chain_links_ok(&self) -> Result<bool> {
+        let mut stmt = self.conn.prepare(
+            "SELECT seq, record_type, body, prev_hash, record_hash FROM audit_chain ORDER BY seq",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut prev = GENESIS.to_vec();
+        let mut expected = 1i64;
+        while let Some(row) = rows.next()? {
+            let seq: i64 = row.get(0)?;
+            let rtype: String = row.get(1)?;
+            let body: String = row.get(2)?;
+            let stored_prev: Vec<u8> = row.get(3)?;
+            let stored_hash: Vec<u8> = row.get(4)?;
+            if seq != expected || stored_prev != prev {
+                return Ok(false);
+            }
+            let hash = chain_hash(&prev, seq, &rtype, &body);
+            if hash.as_slice() != stored_hash.as_slice() {
+                return Ok(false);
+            }
+            prev = hash.to_vec();
+            expected += 1;
+        }
+        Ok(true)
     }
 }
 
@@ -550,11 +669,11 @@ rules:
         let stats = q.stats().expect("stats");
         assert_eq!(stats.events, 2);
         assert_eq!(stats.decisions, 2);
-        assert_eq!(stats.chain_records, 3);
+        assert_eq!(stats.chain_records, 5);
         assert_eq!(stats.active_policy, Some(("t".into(), 1)));
         let report = q.verify_chain().expect("verify");
         assert!(report.ok, "{report:?}");
-        assert_eq!(report.records, 3);
+        assert_eq!(report.records, 5);
     }
 
     #[test]
@@ -584,7 +703,23 @@ rules:
             .expect("tamper");
         let report = q.verify_chain().expect("verify");
         assert!(!report.ok);
-        assert_eq!(report.first_bad_seq, Some(1));
+        assert_eq!(report.first_bad_seq, Some(2));
+    }
+
+    #[test]
+    fn detects_edited_event_body() {
+        let mut q = Queue::open_in_memory(QueueConfig::default()).expect("open");
+        let e = Engine::new(&bundle(1), TargetOs::Linux).expect("engine");
+        let event = ev(EventKind::FileRead, "/home/a/.ssh/id_rsa");
+        q.record(&event, Some(&decide(&e, &event))).expect("record");
+        q.connection()
+            .execute(
+                "UPDATE events SET body = replace(body, 'id_rsa', 'id_rsa.pub')",
+                [],
+            )
+            .expect("tamper");
+        let report = q.verify_chain().expect("verify");
+        assert!(!report.ok, "{report:?}");
     }
 
     #[test]

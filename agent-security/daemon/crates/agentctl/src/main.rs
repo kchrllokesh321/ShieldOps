@@ -19,6 +19,8 @@ use std::process::ExitCode;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use std::time::Duration;
 
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod integrity;
 #[cfg(target_os = "linux")]
 mod monitor;
 #[cfg(target_os = "windows")]
@@ -66,9 +68,9 @@ enum MonitorCmd {
         #[arg(long)]
         policy: PathBuf,
         #[arg(long)]
-        db: PathBuf,
-        #[arg(long, default_value = "/tmp/shieldops-agent")]
-        state_dir: PathBuf,
+        db: Option<PathBuf>,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
         #[arg(long)]
         catalog: Option<PathBuf>,
         /// Stop automatically after this many seconds. Useful for tests.
@@ -79,13 +81,13 @@ enum MonitorCmd {
     },
     /// Ask a running monitor to stop.
     Stop {
-        #[arg(long, default_value = "/tmp/shieldops-agent")]
-        state_dir: PathBuf,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
     },
     /// Print the monitor status file.
     Status {
-        #[arg(long, default_value = "/tmp/shieldops-agent")]
-        state_dir: PathBuf,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
     },
     /// Print recent redacted events from the queue.
     Tail {
@@ -260,14 +262,18 @@ fn monitor_cmd(cmd: MonitorCmd) -> Result<ExitCode> {
                 foreground,
             } => monitor::start(monitor::MonitorOpts {
                 policy,
-                db,
-                state_dir,
+                db: db.unwrap_or_else(integrity::default_db),
+                state_dir: state_dir.unwrap_or_else(integrity::default_state_dir),
                 catalog,
                 duration: duration_secs.map(Duration::from_secs),
                 foreground,
             }),
-            MonitorCmd::Stop { state_dir } => monitor::stop(&state_dir),
-            MonitorCmd::Status { state_dir } => monitor::status(&state_dir),
+            MonitorCmd::Stop { state_dir } => {
+                monitor::stop(&state_dir.unwrap_or_else(integrity::default_state_dir))
+            }
+            MonitorCmd::Status { state_dir } => {
+                monitor::status(&state_dir.unwrap_or_else(integrity::default_state_dir))
+            }
             MonitorCmd::Tail { db, limit } => monitor::tail(&db, limit),
         }
     }
@@ -284,27 +290,21 @@ fn monitor_cmd(cmd: MonitorCmd) -> Result<ExitCode> {
                 foreground,
             } => monitor_windows::start(monitor_windows::MonitorOpts {
                 policy,
-                db,
-                state_dir: resolve_state_dir(state_dir),
+                db: db.unwrap_or_else(integrity::default_db),
+                state_dir: state_dir.unwrap_or_else(integrity::default_state_dir),
                 catalog,
                 duration: duration_secs.map(Duration::from_secs),
                 foreground,
             }),
-            MonitorCmd::Stop { state_dir } => monitor_windows::stop(&resolve_state_dir(state_dir)),
+            MonitorCmd::Stop { state_dir } => {
+                monitor_windows::stop(&state_dir.unwrap_or_else(integrity::default_state_dir))
+            }
             MonitorCmd::Status { state_dir } => {
-                monitor_windows::status(&resolve_state_dir(state_dir))
+                monitor_windows::status(&state_dir.unwrap_or_else(integrity::default_state_dir))
             }
             MonitorCmd::Tail { db, limit } => monitor_windows::tail(&db, limit),
         }
     }
-}
-
-#[cfg(target_os = "windows")]
-fn resolve_state_dir(path: PathBuf) -> PathBuf {
-    if path.as_os_str() == "/tmp/shieldops-agent" {
-        return std::env::temp_dir().join("shieldops-agent");
-    }
-    path
 }
 
 fn open_existing(db: &Path) -> Result<Queue> {
@@ -312,6 +312,23 @@ fn open_existing(db: &Path) -> Result<Queue> {
         bail!("{} does not exist", db.display());
     }
     Queue::open(db, QueueConfig::default()).with_context(|| format!("opening {}", db.display()))
+}
+
+/// Accept `bundle`, or keep the policy already stored in the queue.
+/// A rejected bundle is not evaluated.
+pub fn accept_or_keep(queue: &mut Queue, bundle: PolicyBundle) -> Result<PolicyBundle> {
+    match queue.accept_policy(&bundle) {
+        Ok(()) => Ok(bundle),
+        Err(queue::QueueError::PolicyRejected(reason)) => {
+            let mut kept = queue.active_policy()?.with_context(|| {
+                format!("policy rejected and no accepted policy is stored: {reason}")
+            })?;
+            eprintln!("warning: kept active policy ({reason})");
+            kept.mode = Mode::Observe;
+            Ok(kept)
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn load_policy(path: &Path) -> Result<PolicyBundle> {

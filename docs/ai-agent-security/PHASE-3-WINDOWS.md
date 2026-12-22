@@ -129,3 +129,7 @@ on this host.
 - The collector must be elevated. It does not fall back to a polling collector
   and then report healthy monitoring.
 - Enforcement remains unavailable. WFP is not used.
+- The local hash chain detects edits to chained records and to stored event
+  bodies. It is not tamper-proof against a writer who can rewrite the database
+  and recompute the chain. Device-key signatures of chain heads are not part of
+  this phase.

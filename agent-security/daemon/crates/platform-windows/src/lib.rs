@@ -19,6 +19,8 @@ pub mod procs;
 pub mod queue;
 
 #[cfg(windows)]
+mod acl;
+#[cfg(windows)]
 mod etw;
 #[cfg(windows)]
 mod host;
@@ -103,6 +105,21 @@ pub fn enrich_start(pid: u32, exe: &str) -> (String, Option<String>) {
 #[cfg(windows)]
 pub fn pid_alive(pid: u32) -> bool {
     host::pid_alive(pid)
+}
+
+#[cfg(windows)]
+pub fn process_image(pid: u32) -> Option<String> {
+    host::image_path(pid)
+}
+
+#[cfg(windows)]
+pub fn protect_admin_path(path: &std::path::Path) -> Result<(), String> {
+    acl::protect_admin_path(path)
+}
+
+#[cfg(windows)]
+pub fn admin_path_ok(path: &std::path::Path) -> Result<(), String> {
+    acl::admin_path_ok(path)
 }
 
 #[cfg(windows)]

@@ -72,6 +72,9 @@ pub fn stop(state_dir: &Path) -> Result<ExitCode> {
     let pid = fs::read_to_string(&pid_path)
         .with_context(|| format!("no monitor pid file in {}", state_dir.display()))?;
     let pid = pid.trim();
+    if !pid_alive(pid) || !crate::integrity::process_is_monitor(pid) {
+        bail!("pid {pid} is not the ShieldOps monitor");
+    }
     fs::write(state_dir.join("monitor.stop"), b"stop\n")?;
     // The loop notices the stop file, finishes the records already in the ring,
     // and writes the stop audit record itself. A full ring can take longer than
@@ -119,7 +122,18 @@ pub fn status(state_dir: &Path) -> Result<ExitCode> {
                 .ok()
                 .map(|s| s.trim().to_string())
         });
-    if claimed_running && pid.as_deref().is_none_or(|p| !pid_alive(p)) {
+    let lost = value.get("lost").and_then(|v| v.as_u64()).unwrap_or(0);
+    if claimed_running && lost > 0 {
+        value["running"] = serde_json::json!(false);
+        value["error"] = serde_json::json!("event loss was recorded; monitoring is not healthy");
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(ExitCode::from(2));
+    }
+    if claimed_running
+        && pid
+            .as_deref()
+            .is_none_or(|p| !pid_alive(p) || !crate::integrity::process_is_monitor(p))
+    {
         value["running"] = serde_json::json!(false);
         value["stale"] = serde_json::json!(true);
         value["error"] = serde_json::json!(
@@ -129,6 +143,13 @@ pub fn status(state_dir: &Path) -> Result<ExitCode> {
         return Ok(ExitCode::from(2));
     }
     if value.get("error").is_some() && !claimed_running {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(ExitCode::from(2));
+    }
+    if claimed_running && required_source_down(&value) {
+        value["running"] = serde_json::json!(false);
+        value["error"] =
+            serde_json::json!("a required tracepoint is not attached; monitoring is not healthy");
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(ExitCode::from(2));
     }
@@ -152,6 +173,7 @@ pub fn tail(db: &Path, limit: u64) -> Result<ExitCode> {
 
 fn start_detached(opts: &MonitorOpts) -> Result<ExitCode> {
     fs::create_dir_all(&opts.state_dir)?;
+    let _ = fs::remove_file(opts.state_dir.join("monitor.status.json"));
     let exe = std::env::current_exe()?;
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("monitor")
@@ -176,7 +198,7 @@ fn start_detached(opts: &MonitorOpts) -> Result<ExitCode> {
     let pid = child.id();
     // Wait until the child writes status or exits.
     for _ in 0..50 {
-        if opts.state_dir.join("monitor.status.json").exists() {
+        if status_ready(&opts.state_dir, pid) {
             println!("monitor started pid {pid}");
             return Ok(ExitCode::SUCCESS);
         }
@@ -189,13 +211,20 @@ fn start_detached(opts: &MonitorOpts) -> Result<ExitCode> {
     bail!("monitor did not become ready");
 }
 
+fn status_ready(state_dir: &Path, pid: u32) -> bool {
+    let Ok(text) = fs::read_to_string(state_dir.join("monitor.status.json")) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    value.get("pid").and_then(|v| v.as_u64()) == Some(u64::from(pid))
+        && value.get("running").and_then(|v| v.as_bool()) == Some(true)
+}
+
 fn run_foreground(opts: MonitorOpts) -> Result<ExitCode> {
     fs::create_dir_all(&opts.state_dir)?;
     let _ = fs::remove_file(opts.state_dir.join("monitor.stop"));
-    fs::write(
-        opts.state_dir.join("monitor.pid"),
-        format!("{}\n", std::process::id()),
-    )?;
 
     let probe = probe();
     if !probe.supported {
@@ -210,22 +239,30 @@ fn run_foreground(opts: MonitorOpts) -> Result<ExitCode> {
         bail!("{}", probe.reason);
     }
 
+    if is_root() {
+        crate::integrity::prepare_install_dir(&opts.state_dir)?;
+        if let Some(parent) = opts.db.parent()
+            && (opts.db == crate::integrity::default_db() || parent == opts.state_dir)
+        {
+            crate::integrity::prepare_install_dir(parent)?;
+        }
+    }
+    crate::integrity::refuse_untrusted_paths(&opts.state_dir, &opts.db, &opts.policy)?;
+    fs::write(
+        opts.state_dir.join("monitor.pid"),
+        format!("{}\n", std::process::id()),
+    )?;
+
     let mut bundle = load_policy(&opts.policy)?;
     // Phase 2 is observation only, even if the bundle asks to enforce.
     bundle.mode = Mode::Observe;
-    let engine = Engine::new(&bundle, TargetOs::Linux)?;
     let mut table = ProcessTable::new(load_catalog(opts.catalog.as_deref())?);
     seed_table(&mut table);
     let redactor = Redactor::new();
     let mut queue = Queue::open(&opts.db, QueueConfig::default())
         .with_context(|| format!("opening {}", opts.db.display()))?;
-    match queue.accept_policy(&bundle) {
-        Ok(()) => {}
-        Err(queue::QueueError::PolicyRejected(reason)) => {
-            eprintln!("warning: kept active policy ({reason})");
-        }
-        Err(e) => return Err(e.into()),
-    }
+    bundle = crate::accept_or_keep(&mut queue, bundle)?;
+    let engine = Engine::new(&bundle, TargetOs::Linux)?;
 
     let mut collector = match LinuxCollector::open(std::process::id()) {
         Ok(c) => c,
@@ -716,6 +753,38 @@ fn write_status(dir: &Path, value: &serde_json::Value) -> Result<()> {
     fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
     fs::rename(tmp, path)?;
     Ok(())
+}
+
+fn required_source_down(value: &serde_json::Value) -> bool {
+    let Some(attaches) = value.get("attaches").and_then(|v| v.as_array()) else {
+        return false;
+    };
+    attaches.iter().any(|item| {
+        let tracepoint = item
+            .get("tracepoint")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let attached = item
+            .get("attached")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        !attached
+            && (tracepoint.ends_with("sched_process_fork")
+                || tracepoint.ends_with("sched_process_exec")
+                || tracepoint.ends_with("sched_process_exit"))
+    })
+}
+
+fn is_root() -> bool {
+    fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            status
+                .lines()
+                .find(|line| line.starts_with("Uid:"))
+                .and_then(|line| line.split_whitespace().nth(1).map(|uid| uid == "0"))
+        })
+        .unwrap_or(false)
 }
 
 fn pid_alive(pid: &str) -> bool {
