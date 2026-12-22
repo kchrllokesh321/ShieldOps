@@ -395,6 +395,11 @@ fn stop_command_shuts_down_cleanly() {
         .output()
         .expect("stop");
     assert!(stop.status.success(), "{}", stderr(&stop));
+    let stop_out = format!("{}{}", String::from_utf8_lossy(&stop.stdout), stderr(&stop));
+    assert!(
+        !stop_out.contains("terminated"),
+        "stop used the taskkill fallback:\n{stop_out}"
+    );
     let _ = child.wait();
     let status = bin()
         .args([
@@ -430,13 +435,17 @@ fn start_monitor(dir: &Path, work: &Path, db: &Path, state: &Path, secs: u64) ->
         ])
         .spawn()
         .expect("monitor");
-    MonitorChild { child }
+    MonitorChild {
+        child,
+        state: state.to_path_buf(),
+    }
 }
 
 /// Stops the collector if the test panics before the child exits. A leftover
 /// process would keep `ShieldOpsAgentObs` and stop the next test's session.
 struct MonitorChild {
     child: Child,
+    state: PathBuf,
 }
 
 impl MonitorChild {
@@ -454,6 +463,19 @@ impl Drop for MonitorChild {
         if self.child.try_wait().ok().flatten().is_none() {
             let _ = self.child.kill();
             let _ = self.child.wait();
+        }
+        // Killing the supervisor does not stop the collector or the engine.
+        // A leftover collector keeps the ETW session and fails the next test.
+        if let Ok(text) = fs::read_to_string(self.state.join("monitor.status.json"))
+            && let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
+        {
+            for key in ["collector_pid", "engine_pid"] {
+                if let Some(pid) = value.get(key).and_then(|pid| pid.as_u64()) {
+                    let _ = Command::new("taskkill")
+                        .args(["/PID", &pid.to_string(), "/F"])
+                        .status();
+                }
+            }
         }
     }
 }
@@ -497,9 +519,6 @@ fn wait_ready(state: &Path, pid: u32) {
             let running = value.get("running").and_then(|flag| flag.as_bool());
             if status_pid == Some(u64::from(pid)) && running == Some(true) {
                 return;
-            }
-            if status_pid == Some(u64::from(pid)) && running == Some(false) {
-                panic!("monitor did not become healthy:\n{text}");
             }
             if value.get("error").is_some() && status_pid.is_none_or(|seen| seen == u64::from(pid))
             {

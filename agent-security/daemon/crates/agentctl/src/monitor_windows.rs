@@ -193,7 +193,7 @@ fn start_detached(opts: &MonitorOpts) -> Result<ExitCode> {
     cmd.stdout(log).stderr(err);
     let child = cmd.spawn().context("starting monitor")?;
     let pid = child.id();
-    for _ in 0..50 {
+    for _ in 0..150 {
         if status_ready(&opts.state_dir, pid) {
             println!("monitor started pid {pid}");
             return Ok(ExitCode::SUCCESS);
@@ -308,10 +308,14 @@ fn spawn_roles(opts: &MonitorOpts, probe: &platform_windows::Probe) -> Result<Ex
         .arg(engine.id().to_string())
         .spawn()
         .context("starting collector")?;
+    let collector_pid = collector_pid_path(&opts.db);
+    fs::write(&collector_pid, format!("{}\n", collector.id()))?;
+    platform_windows::grant_engine_read(&collector_pid).map_err(|e| anyhow::anyhow!("{e}"))?;
     let started = Instant::now();
     let admin_state = opts.state_dir.clone();
     thread::spawn(move || serve_admin(&admin_state));
     loop {
+        grant_queue_files(&opts.db);
         let health = read_collector_health(&opts.state_dir);
         write_status(
             &opts.state_dir,
@@ -340,7 +344,7 @@ fn spawn_roles(opts: &MonitorOpts, probe: &platform_windows::Probe) -> Result<Ex
             let _ = fs::write(&stop, b"stop\n");
             let _ = platform_windows::grant_engine_read(&stop);
             wait_child(&mut collector);
-            let _ = engine.wait();
+            wait_engine(&mut engine);
             write_status(
                 &opts.state_dir,
                 &serde_json::json!({
@@ -360,8 +364,16 @@ fn spawn_roles(opts: &MonitorOpts, probe: &platform_windows::Probe) -> Result<Ex
         {
             let _ = collector.kill();
             let _ = collector.wait();
-            let msg = "engine exited; monitoring is not healthy";
-            write_failed_status(&opts.state_dir, msg)?;
+            let code = engine.try_wait().ok().flatten().unwrap_or(1);
+            let mut msg = format!("engine exited ({code}); monitoring is not healthy");
+            if let Ok(detail) = fs::read_to_string(engine_log_path(&opts.db)) {
+                let detail = detail.trim();
+                if !detail.is_empty() {
+                    msg.push_str(": ");
+                    msg.push_str(detail);
+                }
+            }
+            write_failed_status(&opts.state_dir, &msg)?;
             bail!("{msg}");
         }
         if let Some(status) = collector.try_wait()? {
@@ -375,6 +387,19 @@ fn spawn_roles(opts: &MonitorOpts, probe: &platform_windows::Probe) -> Result<Ex
 }
 
 pub fn engine(
+    policy: &Path,
+    db: &Path,
+    state_dir: &Path,
+    catalog: Option<&Path>,
+) -> Result<ExitCode> {
+    let result = engine_run(policy, db, state_dir, catalog);
+    if let Err(err) = &result {
+        let _ = fs::write(engine_log_path(db), format!("{err:#}\n"));
+    }
+    result
+}
+
+fn engine_run(
     policy: &Path,
     db: &Path,
     state_dir: &Path,
@@ -415,9 +440,15 @@ pub fn engine(
     let name = platform_windows::pipe_name(state_dir, "engine");
     let mut recorded = 0u64;
     while !engine_stop_path(db).exists() {
-        let mut pipe = match platform_windows::create_server(&name, true) {
+        let stop_db = db.to_path_buf();
+        let mut pipe = match platform_windows::create_server_until(&name, true, || {
+            engine_stop_path(&stop_db).exists()
+        }) {
             Ok(pipe) => pipe,
             Err(_) => {
+                if engine_stop_path(db).exists() {
+                    break;
+                }
                 thread::sleep(Duration::from_millis(50));
                 continue;
             }
@@ -425,10 +456,7 @@ pub fn engine(
         let Ok(pid) = pipe.client_pid() else {
             continue;
         };
-        if !platform_windows::process_is_administrator(pid).unwrap_or(false) {
-            continue;
-        }
-        if !client_is_collector(pid) {
+        if !collector_client_ok(db, pid) {
             continue;
         }
         while let Ok(frame) = crate::ipc::read_frame(&mut pipe) {
@@ -579,13 +607,42 @@ fn observation_pid(obs: &Observation) -> Option<u32> {
     }
 }
 
-fn client_is_collector(pid: u32) -> bool {
-    platform_windows::process_image(pid).is_some_and(|image| {
-        image
+fn collector_client_ok(db: &Path, pid: u32) -> bool {
+    let Some(expected) = wait_collector_pid(db) else {
+        return false;
+    };
+    if pid != expected {
+        return false;
+    }
+    // The engine account often cannot open an elevated collector. A failed
+    // lookup is not a rejection. A successful lookup that shows a different
+    // image, or a token that is not an administrator, is rejected.
+    if let Some(image) = platform_windows::process_image(pid)
+        && !image
             .rsplit(['/', '\\'])
             .next()
             .is_some_and(|name| name.eq_ignore_ascii_case("shieldops-agent.exe"))
-    })
+    {
+        return false;
+    }
+    !matches!(platform_windows::process_is_administrator(pid), Ok(false))
+}
+
+fn wait_collector_pid(db: &Path) -> Option<u32> {
+    let path = collector_pid_path(db);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) {
+        if engine_stop_path(db).exists() {
+            return None;
+        }
+        if let Ok(text) = fs::read_to_string(&path)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            return Some(pid);
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    None
 }
 
 fn serve_admin(state_dir: &Path) {
@@ -629,7 +686,7 @@ fn read_collector_health(state_dir: &Path) -> CollectorHealth {
         return CollectorHealth {
             lost: 0,
             seen: 0,
-            healthy: true,
+            healthy: false,
         };
     };
     let value = serde_json::from_str::<serde_json::Value>(&text).unwrap_or(serde_json::json!({}));
@@ -648,6 +705,40 @@ fn read_collector_health(state_dir: &Path) -> CollectorHealth {
 
 fn engine_stop_path(db: &Path) -> PathBuf {
     db.parent().unwrap_or(Path::new(".")).join("engine.stop")
+}
+
+fn collector_pid_path(db: &Path) -> PathBuf {
+    db.parent().unwrap_or(Path::new(".")).join("collector.pid")
+}
+
+fn engine_log_path(db: &Path) -> PathBuf {
+    db.parent().unwrap_or(Path::new(".")).join("engine.log")
+}
+
+fn grant_queue_files(db: &Path) {
+    for path in [db.to_path_buf(), sidecar(db, "-wal"), sidecar(db, "-shm")] {
+        if path.exists() {
+            let _ = platform_windows::grant_engine_modify(&path);
+        }
+    }
+}
+
+fn sidecar(db: &Path, suffix: &str) -> PathBuf {
+    let mut path = db.as_os_str().to_os_string();
+    path.push(suffix);
+    path.into()
+}
+
+fn wait_engine(engine: &mut platform_windows::EngineChild) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(3) {
+        if engine.try_wait().ok().flatten().is_some() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let _ = engine.kill();
+    let _ = engine.wait();
 }
 
 fn wait_child(child: &mut std::process::Child) {

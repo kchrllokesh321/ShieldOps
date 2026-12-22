@@ -63,12 +63,14 @@ unknown. An exited ancestor is not treated as `no_agent`.
 | Windows CI | not executed |
 | Fix for the privilege enable and the shared policy-directory check | compiled on the Linux host. Windows retest is not recorded yet |
 | Windows `monitor_windows` tests after `d7cc1ad` | executed: 5 passed, 3 failed. Engine start failed with `cannot enable the privilege required to start the engine: 1300` because the elevated token does not hold `SeAssignPrimaryTokenPrivilege` |
+| Windows engine launch after `0ae5e99` | executed: `CreateProcessWithLogonW` started `ShieldOpsEngine`. Detached start printed pid 2596. Status showed collector and engine pids |
+| Windows `monitor stop` after `0ae5e99` | executed: graceful stop did not finish. The command used `taskkill` on supervisor pid 2596 |
+| Windows `monitor_windows` tests after `0ae5e99` | executed: 6 passed, 2 failed. `process_is_administrator` failed with `0x8007051D` because `CheckTokenMembership` needs an impersonation token. The live test failed with `engine exited; monitoring is not healthy` |
+| Fix for the token check, collector accept, queue file access, and engine stop | compiled on the Linux host. Windows retest is not recorded yet |
 
 ## What this run does not show
 
-- A passing live Windows ETW session after the process split. The `90376f6`
-  run did not start the engine.
-- That `ShieldOpsEngine` can open the staged binary and the queue on the
-  Windows test machine.
+- A passing live Windows ETW session after the process split.
+- That the Windows retest of the token, queue, and stop fixes passes.
 - That the AppArmor profile loads and confines the engine.
 - Enforcement. Observation mode still does not block.

@@ -221,9 +221,21 @@ pub fn process_is_administrator(pid: u32) -> Result<bool, String> {
         let process = OpenProcess(PROCESS_QUERY_INFORMATION, false, pid)
             .map_err(|e| format!("OpenProcess failed: {e}"))?;
         let mut token = HANDLE::default();
-        let opened = OpenProcessToken(process, windows::Win32::Security::TOKEN_QUERY, &mut token);
+        let opened = OpenProcessToken(
+            process,
+            windows::Win32::Security::TOKEN_QUERY | windows::Win32::Security::TOKEN_DUPLICATE,
+            &mut token,
+        );
         let _ = CloseHandle(process);
         opened.map_err(|e| format!("OpenProcessToken failed: {e}"))?;
+        let mut impersonation = HANDLE::default();
+        let duplicated = windows::Win32::Security::DuplicateToken(
+            token,
+            windows::Win32::Security::SecurityImpersonation,
+            &mut impersonation,
+        );
+        let _ = CloseHandle(token);
+        duplicated.map_err(|e| format!("DuplicateToken failed: {e}"))?;
         let mut sid = vec![0u8; SECURITY_MAX_SID_SIZE as usize];
         let mut sid_len = sid.len() as u32;
         CreateWellKnownSid(
@@ -234,8 +246,12 @@ pub fn process_is_administrator(pid: u32) -> Result<bool, String> {
         )
         .map_err(|e| e.to_string())?;
         let mut member = windows::core::BOOL(0);
-        let checked = CheckTokenMembership(Some(token), PSID(sid.as_mut_ptr().cast()), &mut member);
-        let _ = CloseHandle(token);
+        let checked = CheckTokenMembership(
+            Some(impersonation),
+            PSID(sid.as_mut_ptr().cast()),
+            &mut member,
+        );
+        let _ = CloseHandle(impersonation);
         checked.map_err(|e| e.to_string())?;
         Ok(member.as_bool())
     }

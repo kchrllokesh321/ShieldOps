@@ -17,7 +17,8 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
-    NAMED_PIPE_MODE, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
+    NAMED_PIPE_MODE, PIPE_NOWAIT, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
+    SetNamedPipeHandleState, WaitNamedPipeW,
 };
 use windows::core::PCWSTR;
 
@@ -88,6 +89,14 @@ pub fn pipe_name(state_dir: &Path, role: &str) -> String {
 }
 
 pub fn create_server(name: &str, allow_engine: bool) -> Result<PipeStream, String> {
+    create_server_until(name, allow_engine, || false)
+}
+
+pub fn create_server_until(
+    name: &str,
+    allow_engine: bool,
+    stop: impl Fn() -> bool,
+) -> Result<PipeStream, String> {
     let descriptor = security_descriptor(allow_engine)?;
     let attributes = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -99,7 +108,7 @@ pub fn create_server(name: &str, allow_engine: bool) -> Result<PipeStream, Strin
         CreateNamedPipeW(
             PCWSTR(wide.as_ptr()),
             PIPE_ACCESS_DUPLEX,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_NOWAIT,
             1,
             64 * 1024,
             64 * 1024,
@@ -115,15 +124,39 @@ pub fn create_server(name: &str, allow_engine: bool) -> Result<PipeStream, Strin
     if handle == INVALID_HANDLE_VALUE {
         return Err(format!("CreateNamedPipeW failed for {name}"));
     }
-    let connected = unsafe { ConnectNamedPipe(handle, None) };
-    if let Err(err) = connected {
-        let code = err.code().0 as u32 & 0xffff;
-        if code != ERROR_PIPE_CONNECTED.0 {
+    loop {
+        if stop() {
             unsafe {
                 let _ = CloseHandle(handle);
             }
-            return Err(format!("ConnectNamedPipe failed: {err}"));
+            return Err("pipe wait stopped".into());
         }
+        let connected = unsafe { ConnectNamedPipe(handle, None) };
+        match connected {
+            Ok(()) => break,
+            Err(err) => {
+                let code = err.code().0 as u32 & 0xffff;
+                // ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING, ERROR_NO_DATA
+                if code == ERROR_PIPE_CONNECTED.0 {
+                    break;
+                }
+                if code == 232 {
+                    break;
+                }
+                if code == 536 {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    continue;
+                }
+                unsafe {
+                    let _ = CloseHandle(handle);
+                }
+                return Err(format!("ConnectNamedPipe failed: {err}"));
+            }
+        }
+    }
+    let blocking = PIPE_WAIT;
+    unsafe {
+        let _ = SetNamedPipeHandleState(handle, Some(&blocking as *const _), None, None);
     }
     Ok(PipeStream {
         handle,

@@ -9,10 +9,11 @@ use windows::Win32::Security::Authorization::{
     SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
 };
 use windows::Win32::Security::{
-    ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, CreateWellKnownSid,
-    DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation, OBJECT_SECURITY_INFORMATION,
-    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID,
-    SUB_CONTAINERS_AND_OBJECTS_INHERIT, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    ACE_FLAGS, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, CreateWellKnownSid,
+    DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation, INHERIT_ONLY_ACE,
+    OBJECT_INHERIT_ACE, OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSID, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+    WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows::core::PCWSTR;
 
@@ -232,6 +233,25 @@ fn explicit(sid: &[u8], directory: bool) -> EXPLICIT_ACCESS_W {
 
 /// Add one allow ACE for the engine account. Existing administrator ACEs stay.
 pub fn grant_engine_ace(path: &Path, mask: u32, inherit: bool) -> Result<(), String> {
+    let inheritance = if inherit {
+        SUB_CONTAINERS_AND_OBJECTS_INHERIT
+    } else {
+        ACE_FLAGS(0)
+    };
+    grant_engine_ace_with(path, mask, inheritance)
+}
+
+/// Let files created later in this directory inherit engine access.
+/// Subdirectories do not inherit it, so a sibling state directory stays closed.
+pub fn grant_engine_file_inherit(path: &Path, mask: u32) -> Result<(), String> {
+    grant_engine_ace_with(
+        path,
+        mask,
+        ACE_FLAGS(OBJECT_INHERIT_ACE.0 | INHERIT_ONLY_ACE.0),
+    )
+}
+
+fn grant_engine_ace_with(path: &Path, mask: u32, inheritance: ACE_FLAGS) -> Result<(), String> {
     let sid = crate::engine::engine_sid()?;
     let wide = wide(path);
     unsafe {
@@ -254,11 +274,7 @@ pub fn grant_engine_ace(path: &Path, mask: u32, inherit: bool) -> Result<(), Str
         let entry = EXPLICIT_ACCESS_W {
             grfAccessPermissions: mask,
             grfAccessMode: SET_ACCESS,
-            grfInheritance: if inherit {
-                SUB_CONTAINERS_AND_OBJECTS_INHERIT
-            } else {
-                windows::Win32::Security::ACE_FLAGS(0)
-            },
+            grfInheritance: inheritance,
             Trustee: TRUSTEE_W {
                 TrusteeForm: TRUSTEE_IS_SID,
                 TrusteeType: windows::Win32::Security::Authorization::TRUSTEE_IS_USER,
@@ -306,15 +322,29 @@ pub fn grant_engine_access(state_dir: &Path, db: &Path, policy: &Path) -> Result
     grant_engine_ace(policy, READ_EXECUTE, false)?;
     let db_dir = db.parent().unwrap_or(db);
     let shared = state_dir.starts_with(db_dir) || policy.starts_with(db_dir);
-    // A shared parent also holds the policy and the state directory. Do not
-    // inherit the engine write ACE onto those children.
-    grant_engine_ace(db_dir, if shared { DB_DIR_SHARED } else { MODIFY }, !shared)?;
-    if db.exists() {
-        grant_engine_ace(db, MODIFY, false)?;
+    // A shared parent also holds the policy and the state directory. Directory
+    // access stays on this folder. New queue files inherit engine modify.
+    // Existing policy and state keep their protected administrator DACLs.
+    if shared {
+        grant_engine_ace(db_dir, DB_DIR_SHARED, false)?;
+        grant_engine_file_inherit(db_dir, MODIFY)?;
+    } else {
+        grant_engine_ace(db_dir, MODIFY, true)?;
+    }
+    for path in [db.to_path_buf(), sidecar(db, "-wal"), sidecar(db, "-shm")] {
+        if path.exists() {
+            grant_engine_ace(&path, MODIFY, false)?;
+        }
     }
     trusted_path_ok(state_dir, false)?;
     trusted_path_ok(db_dir, true)?;
     Ok(())
+}
+
+fn sidecar(db: &Path, suffix: &str) -> std::path::PathBuf {
+    let mut path = db.as_os_str().to_os_string();
+    path.push(suffix);
+    path.into()
 }
 
 fn wide(path: &Path) -> Vec<u16> {

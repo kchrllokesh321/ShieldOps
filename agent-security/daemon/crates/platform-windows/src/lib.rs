@@ -142,6 +142,12 @@ pub fn grant_engine_read(path: &std::path::Path) -> Result<(), String> {
 }
 
 #[cfg(windows)]
+pub fn grant_engine_modify(path: &std::path::Path) -> Result<(), String> {
+    const MODIFY: u32 = 0x0013_01BF;
+    acl::grant_engine_ace(path, MODIFY, false)
+}
+
+#[cfg(windows)]
 pub fn grant_engine_access(
     state_dir: &std::path::Path,
     db: &std::path::Path,
@@ -167,7 +173,7 @@ pub fn engine_command(
 pub use engine::{EngineChild, process_is_administrator, spawn_engine};
 
 #[cfg(windows)]
-pub use pipe::{PipeStream, connect_client, create_server, pipe_name};
+pub use pipe::{PipeStream, connect_client, create_server, create_server_until, pipe_name};
 
 #[cfg(windows)]
 pub fn process_cpu_ms() -> u64 {
