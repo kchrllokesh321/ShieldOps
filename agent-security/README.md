@@ -14,8 +14,8 @@ here changes how `shieldops scan` builds or runs.
 > [`docs/ai-agent-security/linux-observation.md`](../docs/ai-agent-security/linux-observation.md)
 > and
 > [`docs/ai-agent-security/windows-observation.md`](../docs/ai-agent-security/windows-observation.md).
-> macOS live monitoring is not implemented. Windows live ETW results were not
-> executed on the Linux build host; see
+> macOS live monitoring is not implemented. The Linux build host did not run
+> Windows ETW. The elevated live Windows session is recorded in
 > [`docs/ai-agent-security/PHASE-3-WINDOWS.md`](../docs/ai-agent-security/PHASE-3-WINDOWS.md).
 
 ## What works today

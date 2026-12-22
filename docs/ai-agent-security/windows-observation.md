@@ -132,6 +132,7 @@ unchanged.
 
 ## What was executed
 
-See [`PHASE-3-WINDOWS.md`](PHASE-3-WINDOWS.md). Live ETW collection, Windows
-permission behavior, and Windows overhead were not executed on the Linux host
-used to build this phase.
+See [`PHASE-3-WINDOWS.md`](PHASE-3-WINDOWS.md). The Linux build host did not run
+ETW. An elevated live session on the Windows test machine is recorded there.
+The automated Windows tests, the unprivileged start, and Windows overhead were
+not executed.

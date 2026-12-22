@@ -395,7 +395,7 @@ Severity is the effect on the stated goal: one compromised component should not 
 - Do not claim the hash chain proves integrity against an attacker who can write the database.
 - Do not claim resistance to root, Administrator, or kernel compromise.
 - Do not claim backend, dashboard, device identity, or signed updates exist.
-- Do not treat a skipped Windows live test as a passed observation test. `PHASE-3-WINDOWS.md` records that live ETW was not executed on the Linux build host.
+- Do not treat a skipped Windows live test as a passed observation test. `PHASE-3-WINDOWS.md` records the elevated live session separately from the Linux build, and it records which Windows checks were not executed.
 
 ## 10. Unknown or degraded state
 
