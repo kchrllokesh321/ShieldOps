@@ -133,6 +133,6 @@ unchanged.
 ## What was executed
 
 See [`PHASE-3-WINDOWS.md`](PHASE-3-WINDOWS.md). The Linux build host did not run
-ETW. An elevated live session on the Windows test machine is recorded there.
-The automated Windows tests, the unprivileged start, and Windows overhead were
-not executed.
+ETW. The elevated live session, the automated Windows tests, the unprivileged
+start, and one idle sample from the Windows test machine are recorded there.
+Windows CI and overhead under load were not executed.

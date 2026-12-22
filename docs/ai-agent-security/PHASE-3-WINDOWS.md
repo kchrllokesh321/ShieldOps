@@ -29,14 +29,15 @@ providers or run the Windows test binary.
 | Linux `monitor_linux` tests as root, including the live eBPF case | executed: 6 passed |
 | `cargo clippy` for the Windows GNU target, warnings denied | executed: passed |
 | Link of `shieldops-agent.exe` for `x86_64-pc-windows-gnu` | executed: succeeded |
-| Windows live ETW tests in `monitor_windows.rs` | not executed |
+| Windows live ETW tests in `monitor_windows.rs` | executed on the Windows test machine after `bf70135`: 5 passed |
 | Windows CI job on `windows-latest` | not executed in this session |
-| Unprivileged Windows `monitor start` | not executed |
-| Idle CPU, idle memory, throughput, event loss, file/process/network overhead | not executed |
+| Unprivileged Windows `monitor start` | executed: exit 2, status `running: false` |
+| Idle sample on the Windows test machine | executed; see below. Not an overhead budget |
+| Throughput and file/process/network overhead under load | not executed |
 | Elevated live ETW session on the Windows test machine | executed; see below |
 
-No Windows performance number is reported, because none was measured. Linux
-Phase 2.5 numbers are not Windows results.
+The idle sample below is one measurement on the test machine. It is not a
+Windows overhead budget. Linux Phase 2.5 numbers are not Windows results.
 
 The Windows test binary and the ETW collector were cross-compiled on the Linux
 host. Cross-compile success is not the live result. The live result is the
@@ -44,10 +45,9 @@ elevated session recorded below.
 
 ## Live Windows session
 
-These checks were run from an elevated PowerShell on the Windows test machine,
-against `protect-secrets.yaml`, after commits `9c11ecf` and `5634dc2`. The
-automated `monitor_windows.rs` tests, the unprivileged start, and overhead
-measurements were still not run.
+These checks were run from PowerShell on the Windows test machine, against
+`protect-secrets.yaml`, after commits `9c11ecf`, `5634dc2`, and `bf70135`.
+Windows CI, Windows Server, and overhead under load were still not run.
 
 After `9c11ecf`, a process copied to `Temp\shieldops-live\claude.exe` created,
 wrote, and read `Temp\shieldops-live\.env`, then exited. The queue stored those
@@ -81,13 +81,33 @@ as `unknown`. `should_record()` and the policy files were not changed.
 not handle, including ids that are also counted as `file_unsupported`. It is
 not a count of watched file operations that failed after a path was present.
 
+In a normal PowerShell window, `monitor capabilities` and `monitor start` both
+exited 2. The status file showed `"running": false` and `"elevated": false`.
+
+After `bf70135`, the elevated window ran
+`cargo test -p agentctl --test monitor_windows --locked -- --nocapture`.
+The result was 5 passed and 0 failed in 15.62 seconds. The unprivileged case
+inside that elevated run printed `not executed`, because the test process was
+elevated. The live observation test and the stop test both passed. The restart
+printed that policy `live-windows-test` version 1 was kept, because that
+version was already active.
+
+A separate elevated monitor ran for about 15 seconds with no extra workload
+started by the check. Status showed pid 14984, `elapsed_ms` 15051,
+`process_cpu_ms` 3219, `events_seen` 813, `events_recorded` 0, `filtered` 813,
+`lost` 0, and `unresolved_files` 393. The process working set was 15,081,472
+bytes and private memory was 4,546,560 bytes. `Get-Process` reported 3.265625
+seconds of CPU. The collector saw 813 observations during that interval, so
+the machine was not free of other process, file, and network activity. This is
+one sample, not an overhead budget.
+
 ## Compatibility
 
 | Target | Status |
 |---|---|
 | Windows, elevated, on the test machine | live session received process, file, and network observations; see the live record above |
 | Windows Server | not run |
-| Windows without an administrator token | collector is expected to exit 2; not run here |
+| Windows without an administrator token | `monitor start` exited 2 and status stayed `running: false` |
 | Linux | existing observation path retested; live eBPF test passed as root |
 | macOS | live monitoring still unavailable |
 
