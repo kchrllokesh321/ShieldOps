@@ -40,8 +40,10 @@ Windows events use `source: etw`.
 - A PID plus that FILETIME identifies a process across PID reuse. A late stop
   for an earlier process does not remove the process that now holds the PID.
 - Parent PID comes from the process-start event. A process that started before
-  the collector is seeded from a Toolhelp snapshot. If the parent was never
-  seen, attribution stays `unknown`.
+  the collector is seeded from a Toolhelp snapshot. Seeding attributes a parent
+  before its children, including when the child's creation time could not be
+  read and is stored as `0`. If the parent was never seen, attribution stays
+  `unknown`.
 - `operation_result` distinguishes a TCP connect attempt (`attempted`) from an
   established connection (`succeeded`). File deletes requested with SetDelete
   are `attempted`; DeletePath and NameDelete are `succeeded`.
@@ -107,7 +109,10 @@ left out of the queue. A file whose name merely contains `.env`, such as
 puts later activity from that process in scope, because `should_record()` keeps
 events whose attribution is `likely` or `confirmed`. A read of a file named
 `.env` by a process whose ancestry is unknown is stored as an alert, because
-the existing deny rule is flagged for review.
+the existing deny rule is flagged for review. The same read by `cmd.exe` is
+left out of the queue when `cmd.exe` and its parent were both in the startup
+snapshot, because that ancestry is attributed `none`. `should_record()` is
+unchanged.
 
 ## Reliability
 

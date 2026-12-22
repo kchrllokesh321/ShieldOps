@@ -12,7 +12,7 @@
 
 use events::{Actor, Attribution, Confidence, Object};
 use serde::Deserialize;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 
 pub const CATALOG_SCHEMA_VERSION: u16 = 1;
@@ -267,25 +267,54 @@ impl ProcessTable {
             .insert((pid, start_time), agent_id.to_string());
     }
 
-    /// Seed the table from a process listing taken at daemon start-up. Parents are resolved
-    /// in start-time order; a process whose parent is missing from the listing `unknown`.
-    pub fn seed(&mut self, mut snapshot: Vec<ProcInfo>) {
-        snapshot.sort_by_key(|p| (p.start_time, p.pid));
-        for p in snapshot {
-            let parent = if p.ppid == 0 {
-                Some(Attribution::no_agent())
-            } else {
-                self.lookup(p.ppid, None)
-            };
-            let facts = ProcFacts {
-                exe: &p.exe,
-                argv: &p.argv,
-                sha256: p.sha256.as_deref(),
-                signer: p.signer.as_deref(),
-            };
-            let a = self.resolve(p.pid, p.start_time, facts, parent);
-            self.insert(p.pid, p.start_time, a);
+    /// Seed the table from a process listing taken at daemon start-up.
+    ///
+    /// A parent is applied only after that parent has been attributed. Start time is
+    /// not a safe order: Windows stores `0` when the creation time cannot be read, and
+    /// a child can otherwise be visited before a parent that is present in the listing.
+    /// A process whose parent is absent from the listing stays `unknown`.
+    pub fn seed(&mut self, snapshot: Vec<ProcInfo>) {
+        let present: HashSet<u32> = snapshot.iter().map(|p| p.pid).collect();
+        let mut pending = snapshot;
+        loop {
+            let before = pending.len();
+            let mut deferred = Vec::new();
+            for p in pending {
+                let parent_pending =
+                    p.ppid != 0 && present.contains(&p.ppid) && self.lookup(p.ppid, None).is_none();
+                if parent_pending {
+                    deferred.push(p);
+                    continue;
+                }
+                self.seed_one(p);
+            }
+            if deferred.is_empty() {
+                break;
+            }
+            if deferred.len() == before {
+                for p in deferred {
+                    self.seed_one(p);
+                }
+                break;
+            }
+            pending = deferred;
         }
+    }
+
+    fn seed_one(&mut self, p: ProcInfo) {
+        let parent = if p.ppid == 0 {
+            Some(Attribution::no_agent())
+        } else {
+            self.lookup(p.ppid, None)
+        };
+        let facts = ProcFacts {
+            exe: &p.exe,
+            argv: &p.argv,
+            sha256: p.sha256.as_deref(),
+            signer: p.signer.as_deref(),
+        };
+        let a = self.resolve(p.pid, p.start_time, facts, parent);
+        self.insert(p.pid, p.start_time, a);
     }
 
     /// Process a `process.exec` event. Returns the attribution of the *new* image.
@@ -690,6 +719,52 @@ agents:
         assert_eq!(user.confidence, Confidence::NoAgent);
         let gap = t.observe_fork(&actor(4242, 1, 9, "/usr/bin/curl"), 302, 32);
         assert_eq!(gap.confidence, Confidence::Unknown);
+    }
+
+    fn proc(pid: u32, ppid: u32, start_time: u64, exe: &str) -> ProcInfo {
+        ProcInfo {
+            pid,
+            ppid,
+            start_time,
+            exe: exe.into(),
+            argv: Vec::new(),
+            sha256: None,
+            signer: None,
+        }
+    }
+
+    #[test]
+    fn seed_attributes_child_after_parent_even_when_child_sorts_first() {
+        let mut t = table();
+        // Creation time 0 means the Windows snapshot could not read the child's time.
+        // PID order would also visit this child before its parent.
+        t.seed(vec![
+            proc(40, 50, 0, r"C:\Windows\System32\cmd.exe"),
+            proc(
+                50,
+                1,
+                10,
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            ),
+            proc(1, 0, 1, r"C:\Windows\System32\smss.exe"),
+        ]);
+        let child = t.attribute_actor(&actor(40, 50, 0, r"C:\Windows\System32\cmd.exe"));
+        assert_eq!(child.confidence, Confidence::NoAgent);
+        let parent = t.attribute_actor(&actor(
+            50,
+            1,
+            10,
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        ));
+        assert_eq!(parent.confidence, Confidence::NoAgent);
+    }
+
+    #[test]
+    fn seed_keeps_unknown_when_parent_is_absent() {
+        let mut t = table();
+        t.seed(vec![proc(40, 50, 10, r"C:\Windows\System32\cmd.exe")]);
+        let child = t.attribute_actor(&actor(40, 50, 10, r"C:\Windows\System32\cmd.exe"));
+        assert_eq!(child.confidence, Confidence::Unknown);
     }
 
     #[test]
