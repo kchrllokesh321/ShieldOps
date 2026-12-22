@@ -261,6 +261,7 @@ fn run_foreground(opts: MonitorOpts) -> Result<ExitCode> {
         format!("{}\n", std::process::id()),
     )?;
     let _ = fs::remove_file(engine_stop_path(&opts.db));
+    prepare_engine_log(&opts.db)?;
     let result = spawn_roles(&opts, &probe);
     if result.is_err() {
         let _ = fs::remove_file(opts.state_dir.join("monitor.pid"));
@@ -286,13 +287,14 @@ fn spawn_roles(opts: &MonitorOpts, probe: &platform_windows::Probe) -> Result<Ex
     }
     let mut engine = platform_windows::spawn_engine(&engine_exe, &args, &opts.state_dir)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    thread::sleep(Duration::from_millis(300));
-    if engine
-        .try_wait()
-        .map_err(|e| anyhow::anyhow!("{e}"))?
-        .is_some()
-    {
-        bail!("engine exited before the collector channel was ready");
+    let startup = Instant::now();
+    while startup.elapsed() < Duration::from_millis(300) {
+        if let Some(code) = engine.try_wait().map_err(|e| anyhow::anyhow!("{e}"))? {
+            let msg = engine_exit_message(&opts.db, code, "before the collector channel was ready");
+            write_failed_status(&opts.state_dir, &msg)?;
+            bail!("{msg}");
+        }
+        thread::sleep(Duration::from_millis(50));
     }
 
     let exe = std::env::current_exe()?;
@@ -366,14 +368,7 @@ fn spawn_roles(opts: &MonitorOpts, probe: &platform_windows::Probe) -> Result<Ex
             let _ = collector.kill();
             let _ = collector.wait();
             let code = engine.try_wait().ok().flatten().unwrap_or(1);
-            let mut msg = format!("engine exited ({code}); monitoring is not healthy");
-            if let Ok(detail) = fs::read_to_string(engine_log_path(&opts.db)) {
-                let detail = detail.trim();
-                if !detail.is_empty() {
-                    msg.push_str(": ");
-                    msg.push_str(detail);
-                }
-            }
+            let msg = engine_exit_message(&opts.db, code, "monitoring is not healthy");
             write_failed_status(&opts.state_dir, &msg)?;
             bail!("{msg}");
         }
@@ -714,6 +709,26 @@ fn collector_pid_path(db: &Path) -> PathBuf {
 
 fn engine_log_path(db: &Path) -> PathBuf {
     db.parent().unwrap_or(Path::new(".")).join("engine.log")
+}
+
+fn prepare_engine_log(db: &Path) -> Result<()> {
+    let path = engine_log_path(db);
+    let _ = fs::remove_file(&path);
+    fs::write(&path, b"")?;
+    platform_windows::grant_engine_modify(&path).map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(())
+}
+
+fn engine_exit_message(db: &Path, code: u32, when: &str) -> String {
+    let mut msg = format!("engine exited ({code}) {when}");
+    if let Ok(detail) = fs::read_to_string(engine_log_path(db)) {
+        let detail = detail.trim();
+        if !detail.is_empty() {
+            msg.push_str(": ");
+            msg.push_str(detail);
+        }
+    }
+    msg
 }
 
 fn grant_queue_files(db: &Path) {
