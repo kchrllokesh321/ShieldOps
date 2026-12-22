@@ -1,9 +1,10 @@
 # Phase H3 — Signed policy, identity, and audit export
 
-Status: implemented in `7b49bd1`. Linux checks passed. The Windows GNU
-build linked. The elevated Windows retest has not been run yet. Monitoring
-remains observation only. This phase does not add blocking, WFP, a backend, or
-a dashboard. Phase H4 has not started.
+Status: implemented in `7b49bd1`. Linux checks passed. The elevated Windows
+retest of `b19888d` passed the H3 trust tests, the `monitor_windows` tests,
+and a detached start, status, and stop after the installed policy was signed.
+Monitoring remains observation only. This phase does not add blocking, WFP, a
+backend, or a dashboard. Phase H4 has not started.
 
 ## What changed
 
@@ -60,12 +61,20 @@ Rotation and revocation need it.
 | Linux `monitor_linux` as root | executed: 10 passed in 9.01s, including live collection, signed-policy rollback, and the privilege-split checks |
 | Windows GNU clippy for `platform-windows`, `agentctl`, and `queue` | executed on the Linux host: passed |
 | Windows GNU `monitor_windows` and `h3_trust` test binaries | executed on the Linux host: linked |
-| Elevated Windows retest | not executed in this run |
+| Elevated Windows pull of `b19888d` | executed: fast-forward from `2caf816` to `b19888d`. `cargo build -p agentctl` succeeded |
+| Windows `trust init` and `trust sign-policy` | executed: trust directory `C:\ProgramData\ShieldOps\Agent\trust`, device id `dev-a1f6b5978c93d11dd8d08db73cdd1cf5`, policy key `policy-8ccd7724dd187ca8`. `protect-secrets` version 1 was signed |
+| Windows `h3_trust` tests on `b19888d` | executed: 4 passed in 1.55s. The chain-head export in that test unprotects the DPAPI device key |
+| Windows `monitor_windows` tests on `b19888d` | executed: 8 passed in 39.80s, including live collection, restart, audit, the engine administrator check, and clean stop |
+| Live Windows restart inside `monitor_windows` | executed: the test passed, and the restart printed `policy was not verified (signed version 1 does not match the accepted policy bytes)`. The test helper rewrites `policy.yaml` and signs version 1 again, which changes `expires_at`. The monitor kept the previously accepted policy |
+| Detached Windows start on `b19888d` | executed: `monitor started pid 20524` |
+| Detached Windows status on `b19888d` | executed: `running` true, `trusted` true, collector pid 7944, engine pid 27896, `ShieldOpsEngine`, sources healthy, lost 0, enforcement unavailable. `events_seen` was 0 on this immediate status read |
+| Detached Windows stop on `b19888d` | executed: `monitor stopped` |
+| Unprivileged Windows start | not recorded separately. The test reported ok, and an elevated process returns from that case before starting the monitor |
 
 ## What this run does not show
 
-- The elevated Windows `monitor_windows` tests and a detached Windows start
-  after the policy is signed.
-- DPAPI unprotect of the device key on a real Windows host.
+- A non-zero `events_seen` count on the immediate default-path status read. The live test is the collection check.
+- The unprivileged start case. That case needs a process that is not elevated.
+- A clean live-test restart that accepts the same signed bytes. The restart kept the earlier accepted policy after the helper re-signed version 1.
 - A backend upload of the signed chain head. No backend exists yet.
 - Enforcement. Observation mode still does not block.
