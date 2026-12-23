@@ -114,6 +114,8 @@ jobs:
           .venv/bin/pip install -r requirements.txt
       - name: Phase 4 tests
         run: .venv/bin/python -m unittest tests.test_phase4 -v
+      - name: Phase 5 tests
+        run: .venv/bin/python -m unittest tests.test_phase5 -v
 
   cargo-deny:
     runs-on: ubuntu-latest

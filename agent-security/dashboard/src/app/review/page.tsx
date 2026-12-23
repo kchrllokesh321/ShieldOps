@@ -1,12 +1,11 @@
-import Link from "next/link";
+import { AppHeader } from "@/components/app-header";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 export default function ReviewPage() {
   return (
+    <div>
+      <AppHeader />
     <main className="mx-auto grid max-w-3xl gap-4 px-4 py-8 pb-20">
-      <Link className="text-sm text-muted-foreground hover:underline" href="/">
-        Back to events
-      </Link>
       <Card>
         <CardHeader>
           <CardTitle>Enforcement review</CardTitle>
@@ -28,5 +27,6 @@ export default function ReviewPage() {
         </CardContent>
       </Card>
     </main>
+    </div>
   );
 }

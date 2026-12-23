@@ -33,6 +33,9 @@ here changes how `shieldops scan` builds or runs.
 > Enrollment, signed policy delivery, event upload, and chain-head checks
 > from Phase 4 are recorded in
 > [`docs/ai-agent-security/PHASE-4-BACKEND.md`](../docs/ai-agent-security/PHASE-4-BACKEND.md).
+> Devices, agents, policy dry-run, events, and audit history from Phase 5
+> are recorded in
+> [`docs/ai-agent-security/PHASE-5-DASHBOARD.md`](../docs/ai-agent-security/PHASE-5-DASHBOARD.md).
 > Live monitoring refuses an unsigned policy. Agent updates go through a
 > signed release, not an unsigned clone of `main`. The console cannot
 > execute endpoint commands. Enforcement remains unavailable.

@@ -14,6 +14,7 @@ export async function GET(
     return Response.json({
       sample: loaded.sample,
       event: loaded.event,
+      detail: loaded.detail,
       explanation: getExplanation(id) ?? null,
       enforcement: "unavailable",
     });

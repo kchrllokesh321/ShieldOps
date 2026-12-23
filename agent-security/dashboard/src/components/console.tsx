@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
+import { AppHeader } from "@/components/app-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,6 +19,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 
 type SampleEvent = {
@@ -39,10 +40,20 @@ export function Console() {
   const [explanation, setExplanation] = useState("");
   const [saved, setSaved] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [agent, setAgent] = useState("");
+  const [kind, setKind] = useState("");
+  const [decision, setDecision] = useState("");
+  const [detail, setDetail] = useState<string | null>(null);
+  const explanationBox = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/events")
+    const params = new URLSearchParams();
+    if (agent) params.set("agent", agent);
+    if (kind) params.set("kind", kind);
+    if (decision) params.set("decision", decision);
+    const query = params.toString();
+    fetch(query ? `/api/events?${query}` : "/api/events")
       .then(async (response) => {
         if (!response.ok) {
           throw new Error("The event list could not be loaded.");
@@ -63,7 +74,7 @@ export function Console() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [agent, kind, decision]);
 
   const current = events?.find((event) => event.id === selected) ?? null;
 
@@ -79,6 +90,8 @@ export function Console() {
     const body = await response.json();
     setExplanation(body.explanation?.text ?? "");
     setSaved(body.explanation?.text ?? null);
+    setDetail(body.detail ? JSON.stringify(body.detail, null, 2) : null);
+    explanationBox.current?.scrollIntoView({ behavior: "smooth", block: "center" });
   }
 
   async function save() {
@@ -101,22 +114,7 @@ export function Console() {
 
   return (
     <div className="min-h-full bg-background text-foreground">
-      <header className="border-b">
-        <div className="mx-auto flex max-w-6xl flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <p className="text-sm text-muted-foreground">ShieldOps</p>
-            <h1 className="text-xl font-semibold">Agent Security</h1>
-          </div>
-          <nav className="flex flex-wrap gap-2 text-sm">
-            <Link className="rounded-md px-3 py-2 hover:bg-muted" href="/">
-              Events
-            </Link>
-            <Link className="rounded-md px-3 py-2 hover:bg-muted" href="/review">
-              Enforcement review
-            </Link>
-          </nav>
-        </div>
-      </header>
+      <AppHeader />
       <main className="mx-auto grid max-w-6xl gap-4 px-4 py-6 pb-20 lg:grid-cols-[minmax(0,1.4fr)_minmax(18rem,0.8fr)]">
         <Card>
           <CardHeader>
@@ -128,6 +126,26 @@ export function Console() {
             </CardDescription>
           </CardHeader>
           <CardContent>
+            <div className="mb-4 grid gap-2 sm:grid-cols-3">
+              <Input
+                value={agent}
+                onChange={(event) => setAgent(event.target.value)}
+                placeholder="Filter by agent"
+                aria-label="Filter by agent"
+              />
+              <Input
+                value={kind}
+                onChange={(event) => setKind(event.target.value)}
+                placeholder="Filter by action"
+                aria-label="Filter by action"
+              />
+              <Input
+                value={decision}
+                onChange={(event) => setDecision(event.target.value)}
+                placeholder="Filter by decision"
+                aria-label="Filter by decision"
+              />
+            </div>
             {error ? (
               <p className="text-sm text-destructive">{error}</p>
             ) : events === null ? (
@@ -216,6 +234,7 @@ export function Console() {
                   {current.kind} on {current.target}
                 </p>
                 <Textarea
+                  ref={explanationBox}
                   value={explanation}
                   onChange={(event) => setExplanation(event.target.value)}
                   placeholder="Write a display-only explanation for this event."
@@ -232,6 +251,16 @@ export function Console() {
                 ) : (
                   <p className="text-sm text-muted-foreground">
                     No explanation is stored for this event.
+                  </p>
+                )}
+                {detail ? (
+                  <pre className="max-h-64 overflow-auto rounded-md bg-muted p-3 text-xs">
+                    {detail}
+                  </pre>
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    Process chain and arguments are shown when the uploaded event
+                    includes them.
                   </p>
                 )}
               </>

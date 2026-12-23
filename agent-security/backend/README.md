@@ -8,6 +8,11 @@ policy with `shieldops-agent policy verify-signature`. A device installs a
 pulled policy only after its own pinned-key, target, expiry, and rollback
 checks pass. Enforcement stays unavailable.
 
+Administrator reads for the console are `GET /v1/devices`, `GET /v1/agents`,
+`GET /v1/policies`, and `GET /v1/audit`. `POST /v1/policies/validate` and
+`POST /v1/policies/dry-run` check a draft. `POST /v1/mode` refuses
+enforcement.
+
 ## Run locally
 
 ```bash

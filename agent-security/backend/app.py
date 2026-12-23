@@ -41,6 +41,13 @@ ADMIN_TOKEN = os.environ.get("SHIELDOPS_ADMIN_TOKEN", "")
 POLICY_PUB = os.environ.get("SHIELDOPS_POLICY_PUB", "")
 POLICY_KEY_ID = os.environ.get("SHIELDOPS_POLICY_KEY_ID", "")
 AGENT_BIN = os.environ.get("SHIELDOPS_AGENT_BIN", "shieldops-agent")
+CATALOG_PATH = Path(
+    os.environ.get(
+        "SHIELDOPS_CATALOG",
+        Path(__file__).resolve().parents[1] / "policies" / "agent-catalog.yaml",
+    )
+)
+TARGET_OS = {"linux", "windows", "macos"}
 
 app = FastAPI(title="ShieldOps Agent Security backend")
 
@@ -72,7 +79,8 @@ def init_db() -> None:
                 last_body_sha256 TEXT,
                 chain_records INTEGER,
                 chain_head TEXT,
-                enrolled_at INTEGER NOT NULL
+                enrolled_at INTEGER NOT NULL,
+                last_seen_at INTEGER
             );
             CREATE TABLE IF NOT EXISTS policies (
                 policy_id TEXT PRIMARY KEY,
@@ -88,6 +96,33 @@ def init_db() -> None:
                 decision TEXT,
                 received_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS policy_history (
+                policy_id TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                body TEXT NOT NULL,
+                published_at INTEGER NOT NULL,
+                PRIMARY KEY (policy_id, version)
+            );
+            CREATE TABLE IF NOT EXISTS admin_audit (
+                id INTEGER PRIMARY KEY,
+                ts INTEGER NOT NULL,
+                action TEXT NOT NULL,
+                detail TEXT NOT NULL
+            );
+            """
+        )
+        columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(devices)").fetchall()
+        }
+        if "last_seen_at" not in columns:
+            conn.execute("ALTER TABLE devices ADD COLUMN last_seen_at INTEGER")
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO policy_history
+                (policy_id, version, sha256, body, published_at)
+            SELECT policy_id, version, sha256, body, published_at FROM policies
             """
         )
 
@@ -172,11 +207,36 @@ def remember_request(device_id: str, seq: int, method: str, path: str, body: byt
         conn.execute(
             """
             UPDATE devices
-            SET last_seq = ?, last_method = ?, last_path = ?, last_body_sha256 = ?
+            SET last_seq = ?, last_method = ?, last_path = ?, last_body_sha256 = ?,
+                last_seen_at = ?
             WHERE device_id = ?
             """,
-            (seq, method, path, hashlib.sha256(body).hexdigest(), device_id),
+            (
+                seq,
+                method,
+                path,
+                hashlib.sha256(body).hexdigest(),
+                int(time.time()),
+                device_id,
+            ),
         )
+
+
+def record_admin(action: str, detail: str) -> None:
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO admin_audit (ts, action, detail) VALUES (?, ?, ?)",
+            (int(time.time()), action, detail),
+        )
+
+
+def run_agent(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [AGENT_BIN, *args],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
 
 
 def verify_policy_file(policy_text: str) -> None:
@@ -240,6 +300,7 @@ def create_token(authorization: str | None = Header(default=None)) -> dict:
             "INSERT INTO enrollment_tokens (token_hash, expires_at) VALUES (?, ?)",
             (token_hash(token), expires),
         )
+    record_admin("enrollment-token", "created a one-time enrollment token")
     return {"token": token, "expires_at": expires}
 
 
@@ -272,11 +333,20 @@ async def enroll(request: Request) -> dict:
         )
         conn.execute(
             """
-            INSERT INTO devices (device_id, public_key, hostname, os, enrolled_at)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO devices
+                (device_id, public_key, hostname, os, enrolled_at, last_seen_at)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (body["device_id"], body["public_key"], body["hostname"], body["os"], now),
+            (
+                body["device_id"],
+                body["public_key"],
+                body["hostname"],
+                body["os"],
+                now,
+                now,
+            ),
         )
+    record_admin("enroll", f"enrolled {body['device_id']}")
     return {"device_id": body["device_id"], "enrolled": True}
 
 
@@ -314,6 +384,15 @@ async def publish_policy(
             """,
             (policy_id, version, digest, policy_text, int(time.time())),
         )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO policy_history
+                (policy_id, version, sha256, body, published_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (policy_id, version, digest, policy_text, int(time.time())),
+        )
+    record_admin("policy-publish", f"published {policy_id} version {version}")
     return {"policy_id": policy_id, "version": version, "published": True}
 
 
@@ -472,23 +551,407 @@ async def ingest_head(
     return {"accepted": True, "records": records, "head": head_hash}
 
 
-@app.get("/v1/events")
-def list_events(authorization: str | None = Header(default=None)) -> dict:
-    require_admin(authorization)
+def stored_events() -> list[dict]:
     with connect() as conn:
         rows = conn.execute(
-            "SELECT id, device_id, body, decision FROM events ORDER BY received_at DESC, id DESC"
+            """
+            SELECT id, device_id, body, decision, received_at
+            FROM events ORDER BY received_at DESC, id DESC
+            """
         ).fetchall()
     events = []
     for row in rows:
         events.append(
             {
                 "device_id": row["device_id"],
+                "received_at": row["received_at"],
                 "event": json.loads(row["body"]),
                 "decision": json.loads(row["decision"]) if row["decision"] else None,
             }
         )
+    return events
+
+
+def event_matches(row: dict, device: str, agent: str, kind: str, decision: str, severity: str) -> bool:
+    event = row["event"]
+    recorded = row["decision"] or {}
+    attribution = event.get("attribution") or {}
+    if device and row["device_id"] != device:
+        return False
+    agent_id = recorded.get("agent_id") or attribution.get("agent_id") or ""
+    if agent and agent_id != agent:
+        return False
+    if kind and event.get("kind") != kind:
+        return False
+    if decision and recorded.get("outcome") != decision:
+        return False
+    if severity and str(recorded.get("severity") or "").upper() != severity.upper():
+        return False
+    return True
+
+
+@app.get("/v1/events")
+def list_events(
+    authorization: str | None = Header(default=None),
+    device: str = "",
+    agent: str = "",
+    kind: str = "",
+    decision: str = "",
+    severity: str = "",
+) -> dict:
+    require_admin(authorization)
+    events = [
+        row
+        for row in stored_events()
+        if event_matches(row, device, agent, kind, decision, severity)
+    ]
     return {"sample": False, "enforcement": "unavailable", "events": events}
+
+
+def device_view(row: sqlite3.Row) -> dict:
+    chain_ok = row["chain_head"] is not None and row["chain_records"] is not None
+    return {
+        "device_id": row["device_id"],
+        "hostname": row["hostname"],
+        "os": row["os"],
+        "group": "local",
+        "mode": "observe",
+        "enforcement": "unavailable",
+        "daemon_version": None,
+        "enrolled_at": row["enrolled_at"],
+        "last_seen_at": row["last_seen_at"] or row["enrolled_at"],
+        "chain_records": row["chain_records"],
+        "chain_head": row["chain_head"],
+        "chain_status": "verified" if chain_ok else "no chain head",
+        "capabilities": {
+            "process": "not reported",
+            "file": "not reported",
+            "network": "not reported",
+            "enforcement": "unavailable",
+        },
+    }
+
+
+@app.get("/v1/devices")
+def list_devices(authorization: str | None = Header(default=None)) -> dict:
+    require_admin(authorization)
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM devices ORDER BY enrolled_at DESC, device_id"
+        ).fetchall()
+    return {
+        "enforcement": "unavailable",
+        "mode": "observe",
+        "devices": [device_view(row) for row in rows],
+    }
+
+
+@app.get("/v1/devices/{device_id}")
+def device_detail(
+    device_id: str, authorization: str | None = Header(default=None)
+) -> dict:
+    require_admin(authorization)
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM devices WHERE device_id = ?", (device_id,)
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="device not found")
+    timeline = [event for event in stored_events() if event["device_id"] == device_id]
+    return {"device": device_view(row), "timeline": timeline[:50]}
+
+
+def load_catalog() -> list[dict]:
+    import yaml
+
+    if not CATALOG_PATH.is_file():
+        return []
+    loaded = yaml.safe_load(CATALOG_PATH.read_text()) or {}
+    agents = loaded.get("agents") if isinstance(loaded, dict) else None
+    if not isinstance(agents, list):
+        return []
+    catalog = []
+    for agent in agents:
+        if isinstance(agent, dict) and isinstance(agent.get("id"), str):
+            catalog.append(
+                {
+                    "id": agent["id"],
+                    "name": agent.get("name") or agent["id"],
+                    "vendor": agent.get("vendor"),
+                }
+            )
+    return catalog
+
+
+@app.get("/v1/agents")
+def list_agents(authorization: str | None = Header(default=None)) -> dict:
+    require_admin(authorization)
+    counts: dict[str, int] = {}
+    instances: dict[tuple[str, str], dict] = {}
+    unknown = []
+    for row in stored_events():
+        event = row["event"]
+        attribution = event.get("attribution") or {}
+        decision = row["decision"] or {}
+        confidence = str(
+            decision.get("confidence") or attribution.get("confidence") or "unknown"
+        )
+        counts[confidence] = counts.get(confidence, 0) + 1
+        agent_id = decision.get("agent_id") or attribution.get("agent_id")
+        if confidence == "unknown":
+            unknown.append(
+                {
+                    "event_id": event.get("id"),
+                    "device_id": row["device_id"],
+                    "kind": event.get("kind"),
+                    "ts": event.get("ts"),
+                }
+            )
+        if isinstance(agent_id, str) and agent_id:
+            key = (row["device_id"], agent_id)
+            current = instances.get(key)
+            if current is None:
+                instances[key] = {
+                    "device_id": row["device_id"],
+                    "agent_id": agent_id,
+                    "confidence": confidence,
+                    "events": 1,
+                }
+            else:
+                current["events"] += 1
+    return {
+        "catalog": load_catalog(),
+        "instances": list(instances.values()),
+        "confidence": counts,
+        "unknown": unknown[:100],
+        "enforcement": "unavailable",
+    }
+
+
+def policy_summary(body: str) -> dict:
+    import yaml
+
+    bundle = yaml.safe_load(body)
+    if not isinstance(bundle, dict):
+        return {"mode": None, "rules": 0}
+    rules = bundle.get("rules")
+    return {
+        "mode": bundle.get("mode"),
+        "rules": len(rules) if isinstance(rules, list) else 0,
+        "description": bundle.get("description"),
+    }
+
+
+@app.get("/v1/policies")
+def list_policies(authorization: str | None = Header(default=None)) -> dict:
+    require_admin(authorization)
+    with connect() as conn:
+        current = conn.execute(
+            "SELECT policy_id, version, sha256, body, published_at FROM policies ORDER BY policy_id"
+        ).fetchall()
+        history = conn.execute(
+            """
+            SELECT policy_id, version, sha256, published_at
+            FROM policy_history ORDER BY policy_id, version
+            """
+        ).fetchall()
+    policies = []
+    for row in current:
+        summary = policy_summary(row["body"])
+        policies.append(
+            {
+                "policy_id": row["policy_id"],
+                "version": row["version"],
+                "sha256": row["sha256"],
+                "published_at": row["published_at"],
+                "body": row["body"],
+                "mode": summary["mode"],
+                "rules": summary["rules"],
+                "description": summary["description"],
+                "group": "local",
+            }
+        )
+    return {
+        "policies": policies,
+        "history": [dict(row) for row in history],
+        "enforcement": "unavailable",
+        "signed_by_backend": False,
+    }
+
+
+async def policy_request(request: Request) -> tuple[str, str]:
+    raw = await request.body()
+    try:
+        body = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail="policy request is not JSON") from exc
+    if command_payload(body):
+        raise HTTPException(status_code=400, detail="command payload rejected")
+    if not isinstance(body, dict) or not isinstance(body.get("policy"), str):
+        raise HTTPException(status_code=400, detail="policy text is required")
+    target = body.get("target_os") or "linux"
+    if target not in TARGET_OS:
+        raise HTTPException(status_code=400, detail="target_os must be linux, windows, or macos")
+    return body["policy"], target
+
+
+@app.post("/v1/policies/validate")
+async def validate_policy(
+    request: Request, authorization: str | None = Header(default=None)
+) -> dict:
+    require_admin(authorization)
+    policy_text, target = await policy_request(request)
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as handle:
+        handle.write(policy_text)
+        path = handle.name
+    try:
+        result = run_agent(["policy", "validate", path, "--target-os", target])
+    finally:
+        os.unlink(path)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "policy rejected").strip()
+        raise HTTPException(status_code=400, detail=detail)
+    summary = policy_summary(policy_text)
+    record_admin("policy-validate", f"validated a {target} draft")
+    return {
+        "valid": True,
+        "summary": result.stdout.strip(),
+        "mode": summary["mode"],
+        "enforcement": "unavailable",
+        "published": False,
+    }
+
+
+@app.post("/v1/policies/dry-run")
+async def dry_run_policy(
+    request: Request, authorization: str | None = Header(default=None)
+) -> dict:
+    require_admin(authorization)
+    policy_text, target = await policy_request(request)
+    cutoff = int(time.time()) - 7 * 86400
+    recent = [row for row in stored_events() if int(row["received_at"]) >= cutoff]
+    with tempfile.TemporaryDirectory() as work:
+        policy_path = Path(work) / "draft.yaml"
+        events_path = Path(work) / "events.jsonl"
+        policy_path.write_text(policy_text)
+        with events_path.open("w") as handle:
+            for row in reversed(recent):
+                handle.write(json.dumps(row["event"]) + "\n")
+        result = run_agent(
+            [
+                "policy",
+                "evaluate",
+                "--policy",
+                str(policy_path),
+                "--events",
+                str(events_path),
+                "--target-os",
+                target,
+                "--format",
+                "json",
+            ]
+        )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "dry-run failed").strip()
+        raise HTTPException(status_code=400, detail=detail)
+    counts: dict[str, int] = {}
+    decisions = []
+    for line in result.stdout.splitlines():
+        if not line.strip():
+            continue
+        item = json.loads(line)
+        outcome = (item.get("decision") or {}).get("outcome") or "recorded"
+        counts[outcome] = counts.get(outcome, 0) + 1
+        event = item.get("event") or {}
+        decisions.append(
+            {
+                "event_id": event.get("id"),
+                "kind": event.get("kind"),
+                "outcome": outcome,
+                "rule_id": (item.get("decision") or {}).get("rule_id"),
+            }
+        )
+    record_admin("policy-dry-run", f"dry-run {target} against {len(recent)} stored events")
+    return {
+        "events": len(recent),
+        "window_days": 7,
+        "counts": counts,
+        "decisions": decisions[:100],
+        "blocked": False,
+        "executed": False,
+        "enforcement": "unavailable",
+    }
+
+
+@app.post("/v1/mode")
+async def set_mode(
+    request: Request, authorization: str | None = Header(default=None)
+) -> dict:
+    require_admin(authorization)
+    body = await request.json()
+    if command_payload(body):
+        raise HTTPException(status_code=400, detail="command payload rejected")
+    mode = body.get("mode") if isinstance(body, dict) else None
+    if mode == "enforce":
+        record_admin("mode", "refused enforcement mode")
+        raise HTTPException(
+            status_code=409,
+            detail="enforcement is unavailable",
+        )
+    if mode != "observe":
+        raise HTTPException(status_code=400, detail="mode must be observe")
+    record_admin("mode", "kept observation mode")
+    return {"mode": "observe", "enforcement": "unavailable", "changed": False}
+
+
+@app.get("/v1/audit")
+def audit_history(authorization: str | None = Header(default=None)) -> dict:
+    require_admin(authorization)
+    with connect() as conn:
+        devices = conn.execute(
+            "SELECT * FROM devices ORDER BY device_id"
+        ).fetchall()
+        actions = conn.execute(
+            "SELECT id, ts, action, detail FROM admin_audit ORDER BY id DESC LIMIT 200"
+        ).fetchall()
+    decisions = []
+    for row in stored_events():
+        decision = row["decision"]
+        if not decision:
+            continue
+        decisions.append(
+            {
+                "event_id": row["event"].get("id"),
+                "device_id": row["device_id"],
+                "outcome": decision.get("outcome"),
+                "rule_id": decision.get("rule_id"),
+                "verification": "recorded decision; live monitoring does not block",
+            }
+        )
+    return {
+        "devices": [
+            {
+                "device_id": row["device_id"],
+                "chain_status": device_view(row)["chain_status"],
+                "chain_records": row["chain_records"],
+                "chain_head": row["chain_head"],
+            }
+            for row in devices
+        ],
+        "actions": [dict(row) for row in actions],
+        "decisions": decisions[:100],
+        "enforcement": "unavailable",
+    }
+
+
+@app.get("/v1/audit/export")
+def audit_export(authorization: str | None = Header(default=None)) -> JSONResponse:
+    payload = audit_history(authorization)
+    record_admin("audit-export", "exported audit history")
+    return JSONResponse(
+        payload,
+        headers={"content-disposition": "attachment; filename=shieldops-audit.json"},
+    )
 
 
 @app.api_route("/v1/command", methods=["GET", "POST"])

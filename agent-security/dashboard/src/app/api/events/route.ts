@@ -1,13 +1,26 @@
 import { loadConsoleEvents } from "@/lib/events";
 import { commandPayload, crossSiteWrite } from "@/lib/guard";
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    const loaded = await loadConsoleEvents();
+    const url = new URL(request.url);
+    const query = url.searchParams.toString();
+    const loaded = await loadConsoleEvents(query ? `?${query}` : "");
+    const agent = url.searchParams.get("agent") ?? "";
+    const kind = url.searchParams.get("kind") ?? "";
+    const decision = url.searchParams.get("decision") ?? "";
+    const events = loaded.sample
+      ? loaded.events.filter(
+          (event) =>
+            (!agent || event.agent === agent) &&
+            (!kind || event.kind === kind) &&
+            (!decision || event.decision === decision),
+        )
+      : loaded.events;
     return Response.json({
       sample: loaded.sample,
       enforcement: "unavailable",
-      events: loaded.events,
+      events,
     });
   } catch (error) {
     const message =

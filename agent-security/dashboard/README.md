@@ -18,7 +18,10 @@ npm run dev -- -H 127.0.0.1 -p 43147
 ```
 
 Open the console in a browser. Select an event to read or save an
-explanation. The Enforcement review page states that blocking is off.
+explanation. Devices, Agents, Policies, and Audit read the backend when it
+is connected. A policy draft can be validated and dry-run. Publishing still
+requires a signed bundle. Requesting enforcement is refused. The
+Enforcement review page states that blocking is off.
 
 ## Checks
 
