@@ -6,14 +6,14 @@ cannot append to an installed binary. This host was not booted with systemd,
 so the unit file was shipped and installed up to `systemctl daemon-reload`,
 which failed because the service manager is not running. The crash restart
 was executed by starting the monitor again after the collector was killed.
-The elevated Windows retest of `eaba448` passed the unsigned, wrong-key,
-downgrade, and rollback cases, and `monitor_windows` passed. The retest of
-`1d83be7` passed administrator recovery and skipped the non-administrator
-refusal. The downgrade case failed because two parallel tests reused one
-temp directory. That directory name now includes a counter. Windows service
-install, MSI, rpm, and a notarized macOS package were not built or run on
-this host. Monitoring remains observation only. This phase does not add
-blocking, WFP, a backend, or a dashboard. Phase H5 has not started.
+The elevated Windows retest of `f8800d1` passed the H4 update tests:
+unsigned and wrong-key refusal, downgrade refusal, rollback, and
+administrator recovery. The non-administrator refusal printed `not executed`
+because the process was elevated. `monitor_windows` passed on `eaba448`.
+Windows service install, a Windows collector-crash restart, MSI, rpm, and a
+notarized macOS package were not run. Monitoring remains observation only.
+This phase does not add blocking, WFP, a backend, or a dashboard. Phase H5
+has not started.
 
 ## What changed
 
@@ -99,6 +99,8 @@ removes the binary if verification fails.
 | Windows `monitor_windows` on `eaba448` | executed: 8 passed in 30.43s. The live restart printed `policy was not verified (signed version 1 does not match the accepted policy bytes)` |
 | Elevated Windows pull of `1d83be7` | executed: fast-forward from `eaba448` to `1d83be7` |
 | Windows `h4_update` on `1d83be7` | executed: unsigned and wrong-key refusal passed. Administrator recovery passed. The non-administrator refusal printed `not executed` because the process was elevated. Downgrade and rollback failed: `release init` reported that the release key already existed in a temp trust directory shared with another test |
+| Elevated Windows pull of `f8800d1` | executed: fast-forward from `1d83be7` to `f8800d1` |
+| Windows `h4_update` on `f8800d1` | executed: 4 passed in 6.73s. Unsigned and wrong-key refusal, downgrade refusal, rollback, and administrator recovery passed. The non-administrator refusal printed `not executed` because the process was elevated |
 
 ## What this run does not show
 
