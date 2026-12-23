@@ -1,6 +1,6 @@
 # Phase 5 — Observation dashboard
 
-Status: implemented. The console shows devices, agents, policies, uploaded
+Status: implemented in `e068ba9`. The console shows devices, agents, policies, uploaded
 events, and audit history. Enforcement stays unavailable.
 
 The dashboard talks to its own API. The API calls the Phase 4 backend only
