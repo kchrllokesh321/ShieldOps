@@ -3,19 +3,24 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static WORKDIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn bin() -> Command {
     Command::new(env!("CARGO_BIN_EXE_shieldops-agent"))
 }
 
 fn workdir() -> PathBuf {
+    let seq = WORKDIR_SEQ.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
-        "shieldops-h4-{}-{}",
+        "shieldops-h4-{}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("time")
-            .as_nanos()
+            .as_nanos(),
+        seq
     ));
     fs::create_dir_all(&dir).expect("dir");
     dir
