@@ -60,6 +60,38 @@ jobs:
             --events ../policies/samples/claude-session.jsonl \
             --target-os linux
 
+  dashboard:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent-security/dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: agent-security/dashboard/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Build
+        run: npm run build
+      - name: H5 security tests
+        run: |
+          npx next start -H 127.0.0.1 -p 43147 &
+          ready=0
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:43147/api/status >/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" -eq 1
+          npm run test:h5
+
   cargo-deny:
     runs-on: ubuntu-latest
     steps:

@@ -1,0 +1,30 @@
+# ShieldOps Agent Security console
+
+Observation console for sample AI agent activity. It shows recorded
+decisions and stores explanation text for display. Enforcement is
+unavailable. The console has no host shell and no route that starts a
+process.
+
+The events are sample records. Live queue upload is not connected.
+
+## Run locally
+
+```bash
+npm ci
+npm run dev -- -H 127.0.0.1 -p 43147
+```
+
+Open the console in a browser. Select an event to read or save an
+explanation. The Enforcement review page states that blocking is off.
+
+## Checks
+
+```bash
+npm run lint
+npm run build
+npm run test:h5
+```
+
+`test:h5` expects the console to be listening. A command payload is
+rejected. Explanation text that contains a shell command is stored and is
+not executed.

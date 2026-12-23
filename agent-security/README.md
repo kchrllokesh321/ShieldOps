@@ -27,8 +27,12 @@ here changes how `shieldops scan` builds or runs.
 > Signed updates, the service unit, and degraded restart after a collector
 > crash from Phase H4 are recorded in
 > [`docs/ai-agent-security/PHASE-H4-SIGNED-UPDATES.md`](../docs/ai-agent-security/PHASE-H4-SIGNED-UPDATES.md).
+> The observation console, display-only explanations, and the enforcement
+> review from Phase H5 are recorded in
+> [`docs/ai-agent-security/PHASE-H5-DASHBOARD.md`](../docs/ai-agent-security/PHASE-H5-DASHBOARD.md).
 > Live monitoring refuses an unsigned policy. Agent updates go through a
-> signed release, not an unsigned clone of `main`.
+> signed release, not an unsigned clone of `main`. The console cannot
+> execute endpoint commands. Enforcement remains unavailable.
 
 ## What works today
 
@@ -71,6 +75,7 @@ agent-security/
 │   ├── crates/agentctl     the shieldops-agent CLI
 │   ├── fuzz/               cargo-fuzz targets (nightly)
 │   └── deny.toml           cargo-deny policy
+├── dashboard/              observation console; no host shell
 └── policies/
     ├── agent-catalog.yaml  known agents (also built into the CLI)
     ├── schema/             JSON Schema for policy bundles
@@ -125,6 +130,9 @@ sudo shieldops-agent release init
 sudo shieldops-agent release pack --binary ./target/debug/shieldops-agent --version 2 --out /var/lib/shieldops-agent/release-2
 sudo shieldops-agent release apply --package /var/lib/shieldops-agent/release-2 --db /var/lib/shieldops-agent/queue.db
 
+# Observation console. Sample events only. Does not execute commands.
+# cd ../dashboard && npm ci && npm run dev -- -H 127.0.0.1 -p 43147
+
 # Windows observation (elevated shell). Does not block. Copy the policy first.
 # monitor start refuses %TEMP% and any policy a non-administrator can rewrite.
 shieldops-agent trust init
@@ -152,9 +160,10 @@ cargo deny check                     # needs cargo-deny
 cd fuzz && cargo +nightly fuzz run policy_parse -- -max_total_time=60
 ```
 
-CI runs these on Linux, Windows and macOS (`.github/workflows/agent-security-daemon.yml`), and a
-separate job confirms the existing container scanner still builds and scans
-(`.github/workflows/scanner-smoke.yml`).
+CI runs these on Linux, Windows and macOS (`.github/workflows/agent-security-daemon.yml`).
+That workflow also builds the observation console and runs its H5 security
+tests. A separate job confirms the existing container scanner still builds
+and scans (`.github/workflows/scanner-smoke.yml`).
 
 ## What this does not do
 
@@ -167,3 +176,6 @@ separate job confirms the existing container scanner still builds and scans
   [`docs/ai-agent-security/PHASE-2.5-RELIABILITY.md`](../docs/ai-agent-security/PHASE-2.5-RELIABILITY.md).
   Other kernels and Debian were not run.
 - It never executes commands found in events, policies or model output.
+- The observation console shows sample events. It does not upload the live
+  queue, and it does not turn explanation text into a policy decision or a
+  process.
