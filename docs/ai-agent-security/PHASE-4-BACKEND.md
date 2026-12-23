@@ -1,6 +1,6 @@
 # Phase 4 — Backend, enrollment, and signed upload
 
-Status: implemented. A device can enroll, pull a signed policy, and upload
+Status: implemented in `a64fec5`. A device can enroll, pull a signed policy, and upload
 redacted events plus a device-signed chain head. The console shows uploaded
 events when the backend URL and admin token are set. Enforcement stays
 unavailable.
