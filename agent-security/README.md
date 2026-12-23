@@ -30,6 +30,9 @@ here changes how `shieldops scan` builds or runs.
 > The observation console, display-only explanations, and the enforcement
 > review from Phase H5 are recorded in
 > [`docs/ai-agent-security/PHASE-H5-DASHBOARD.md`](../docs/ai-agent-security/PHASE-H5-DASHBOARD.md).
+> Enrollment, signed policy delivery, event upload, and chain-head checks
+> from Phase 4 are recorded in
+> [`docs/ai-agent-security/PHASE-4-BACKEND.md`](../docs/ai-agent-security/PHASE-4-BACKEND.md).
 > Live monitoring refuses an unsigned policy. Agent updates go through a
 > signed release, not an unsigned clone of `main`. The console cannot
 > execute endpoint commands. Enforcement remains unavailable.
@@ -76,6 +79,7 @@ agent-security/
 │   ├── fuzz/               cargo-fuzz targets (nightly)
 │   └── deny.toml           cargo-deny policy
 ├── dashboard/              observation console; no host shell
+├── backend/                enrollment, signed policy delivery, event upload
 └── policies/
     ├── agent-catalog.yaml  known agents (also built into the CLI)
     ├── schema/             JSON Schema for policy bundles
@@ -130,8 +134,8 @@ sudo shieldops-agent release init
 sudo shieldops-agent release pack --binary ./target/debug/shieldops-agent --version 2 --out /var/lib/shieldops-agent/release-2
 sudo shieldops-agent release apply --package /var/lib/shieldops-agent/release-2 --db /var/lib/shieldops-agent/queue.db
 
-# Observation console. Sample events only. Does not execute commands.
-# cd ../dashboard && npm ci && npm run dev -- -H 127.0.0.1 -p 43147
+# Backend and console. The console shows sample events until the backend URL is set.
+# See docs/ai-agent-security/PHASE-4-BACKEND.md
 
 # Windows observation (elevated shell). Does not block. Copy the policy first.
 # monitor start refuses %TEMP% and any policy a non-administrator can rewrite.
@@ -162,7 +166,7 @@ cd fuzz && cargo +nightly fuzz run policy_parse -- -max_total_time=60
 
 CI runs these on Linux, Windows and macOS (`.github/workflows/agent-security-daemon.yml`).
 That workflow also builds the observation console and runs its H5 security
-tests. A separate job confirms the existing container scanner still builds
+tests, and it runs the Phase 4 backend tests. A separate job confirms the existing container scanner still builds
 and scans (`.github/workflows/scanner-smoke.yml`).
 
 ## What this does not do

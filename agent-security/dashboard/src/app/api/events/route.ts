@@ -1,12 +1,19 @@
-import { listEvents } from "@/lib/store";
+import { loadConsoleEvents } from "@/lib/events";
 import { commandPayload, crossSiteWrite } from "@/lib/guard";
 
 export async function GET() {
-  return Response.json({
-    sample: true,
-    enforcement: "unavailable",
-    events: listEvents(),
-  });
+  try {
+    const loaded = await loadConsoleEvents();
+    return Response.json({
+      sample: loaded.sample,
+      enforcement: "unavailable",
+      events: loaded.events,
+    });
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "The event list could not be loaded.";
+    return Response.json({ error: message }, { status: 502 });
+  }
 }
 
 export async function POST(request: Request) {

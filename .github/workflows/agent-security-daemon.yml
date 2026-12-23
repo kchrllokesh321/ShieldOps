@@ -92,6 +92,29 @@ jobs:
           test "$ready" -eq 1
           npm run test:h5
 
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent-security/backend
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain from rust-toolchain.toml
+        working-directory: agent-security/daemon
+        run: rustup toolchain install
+      - name: Build agent
+        working-directory: agent-security/daemon
+        run: cargo build -p agentctl --locked
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -r requirements.txt
+      - name: Phase 4 tests
+        run: .venv/bin/python -m unittest tests.test_phase4 -v
+
   cargo-deny:
     runs-on: ubuntu-latest
     steps:

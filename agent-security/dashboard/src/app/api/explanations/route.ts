@@ -1,4 +1,5 @@
-import { getEvent, saveExplanation } from "@/lib/store";
+import { loadConsoleEvent } from "@/lib/events";
+import { saveExplanation } from "@/lib/store";
 import { commandPayload, crossSiteWrite } from "@/lib/guard";
 
 export async function POST(request: Request) {
@@ -23,7 +24,8 @@ export async function POST(request: Request) {
       { status: 400 },
     );
   }
-  if (!getEvent(eventId)) {
+  const loaded = await loadConsoleEvent(eventId).catch(() => null);
+  if (!loaded) {
     return Response.json({ error: "event not found" }, { status: 404 });
   }
   if (text.length === 0 || text.length > 4000) {

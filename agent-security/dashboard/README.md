@@ -5,7 +5,10 @@ decisions and stores explanation text for display. Enforcement is
 unavailable. The console has no host shell and no route that starts a
 process.
 
-The events are sample records. Live queue upload is not connected.
+Without a backend URL, the console shows sample records. When
+`SHIELDOPS_BACKEND_URL` and `SHIELDOPS_ADMIN_TOKEN` are set for the console
+server, it shows events uploaded by an enrolled device. The browser does not
+receive the admin token.
 
 ## Run locally
 

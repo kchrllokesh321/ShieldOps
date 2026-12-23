@@ -35,6 +35,14 @@ pub enum QueueError {
 
 pub type Result<T> = std::result::Result<T, QueueError>;
 
+/// One local event waiting for backend upload. Bodies are the redacted JSON already stored.
+#[derive(Debug, Clone)]
+pub struct PendingUpload {
+    pub id: String,
+    pub event: String,
+    pub decision: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct QueueConfig {
     /// Soft cap on stored events. Low-priority events beyond it are evicted.
@@ -387,6 +395,41 @@ impl Queue {
         let seq = append(&tx, record_type, body)?;
         tx.commit()?;
         Ok(seq)
+    }
+
+    /// Events that have not been uploaded, oldest first, with the decision body when one exists.
+    pub fn unuploaded(&self, limit: u64) -> Result<Vec<PendingUpload>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT e.id, e.body, d.body
+             FROM events e
+             LEFT JOIN decisions d ON d.event_id = e.id
+             WHERE e.uploaded = 0
+             ORDER BY e.ts_ms, e.id
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit as i64], |r| {
+            Ok(PendingUpload {
+                id: r.get(0)?,
+                event: r.get(1)?,
+                decision: r.get(2)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Mark events uploaded only after the backend has accepted the batch.
+    pub fn mark_uploaded(&mut self, ids: &[String]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for id in ids {
+            tx.execute("UPDATE events SET uploaded = 1 WHERE id = ?1", [id])?;
+            tx.execute(
+                "UPDATE decisions SET uploaded = 1 WHERE event_id = ?1",
+                [id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Newest stored event bodies, newest first. Used by `monitor tail`.

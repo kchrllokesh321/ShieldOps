@@ -261,6 +261,81 @@ pub fn status(trust_dir: &Path) -> Result<ExitCode> {
     })
 }
 
+/// Check a policy signature against a public key. The backend uses this and
+/// does not hold the policy private key. Device target and rollback stay on
+/// the endpoint.
+pub fn verify_signature_only(
+    policy_path: &Path,
+    policy_pub: &str,
+    key_id: &str,
+) -> Result<ExitCode> {
+    let bundle = read_bundle(policy_path)?;
+    let Some(signature) = &bundle.signature else {
+        bail!("policy is unsigned");
+    };
+    if signature.alg != "ed25519" {
+        bail!("policy signature algorithm is not ed25519");
+    }
+    if signature.key_id != key_id {
+        bail!(
+            "policy key {} is not the pinned key {}",
+            signature.key_id,
+            key_id
+        );
+    }
+    let verifying = verifying_key(policy_pub)?;
+    let sig = signature_from_hex(&signature.sig)?;
+    verifying
+        .verify(&bundle.signing_bytes(), &sig)
+        .map_err(|_| anyhow::anyhow!("policy signature does not match the pinned key"))?;
+    let expires = bundle
+        .expires_at
+        .as_deref()
+        .context("signed policy has no expiry")?;
+    let expires_at: Timestamp = expires
+        .parse()
+        .with_context(|| format!("expiry {expires} is not RFC 3339"))?;
+    if expires_at <= Timestamp::now() {
+        bail!("policy expired at {expires}");
+    }
+    println!(
+        "policy signature OK: {} v{}",
+        bundle.policy_id, bundle.version
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn device_id(trust_dir: &Path) -> Result<String> {
+    read_trim(&trust_dir.join("device.id"))
+}
+
+pub fn device_public_hex(trust_dir: &Path) -> Result<String> {
+    read_trim(&trust_dir.join("device.pub"))
+}
+
+pub fn sign_device(trust_dir: &Path, message: &[u8]) -> Result<String> {
+    let device = load_device_key(trust_dir)?;
+    Ok(hex::encode(device.sign(message).to_bytes()))
+}
+
+pub fn verify_head_public(path: &Path, device_id: &str, public_key: &str) -> Result<ExitCode> {
+    let text = fs::read_to_string(path)?;
+    let head: ChainHead = serde_json::from_str(&text)?;
+    if head.public_key != public_key {
+        bail!("chain head public key does not match the enrolled device key");
+    }
+    if head.device_id != device_id {
+        bail!("chain head is for a different device");
+    }
+    let verifying = verifying_key(public_key)?;
+    let sig = signature_from_hex(&head.sig)?;
+    verifying
+        .verify(&head_bytes(&head)?, &sig)
+        .map_err(|_| anyhow::anyhow!("chain head signature is invalid"))?;
+    println!("chain head signature OK");
+    Ok(ExitCode::SUCCESS)
+}
+
 pub fn identity(trust_dir: &Path) -> Result<ExitCode> {
     println!("device id  {}", read_trim(&trust_dir.join("device.id"))?);
     println!("device pub {}", read_trim(&trust_dir.join("device.pub"))?);

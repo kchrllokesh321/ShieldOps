@@ -28,6 +28,7 @@ ed25519-dalek.workspace = true
 rand_core.workspace = true
 hex.workspace = true
 jiff.workspace = true
+ureq.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 platform-linux.workspace = true

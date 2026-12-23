@@ -20,6 +20,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
+mod backend;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod health;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod integrity;
@@ -79,6 +81,9 @@ enum Command {
     /// Install or remove the observation service.
     #[command(subcommand)]
     Service(ServiceCmd),
+    /// Enroll with the backend, pull a signed policy, and upload events.
+    #[command(subcommand)]
+    Backend(BackendCmd),
 }
 
 #[derive(Subcommand)]
@@ -267,6 +272,12 @@ enum AuditCmd {
         head: PathBuf,
         #[arg(long)]
         trust_dir: Option<PathBuf>,
+        /// Enrolled device id. Used by the backend with --public-key.
+        #[arg(long)]
+        device_id: Option<String>,
+        /// Enrolled device public key. Used by the backend with --device-id.
+        #[arg(long)]
+        public_key: Option<String>,
     },
 }
 
@@ -288,6 +299,50 @@ enum PolicyCmd {
         db: PathBuf,
         #[arg(long)]
         trust_dir: Option<PathBuf>,
+    },
+    /// Verify a policy signature against a public key. Used by the backend.
+    VerifySignature {
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long)]
+        policy_pub: String,
+        #[arg(long)]
+        key_id: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum BackendCmd {
+    /// Register this device public key with a one-time enrollment token.
+    Enroll {
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        token: String,
+        #[arg(long)]
+        trust_dir: Option<PathBuf>,
+    },
+    /// Download the published policy and install it only if local trust checks pass.
+    PullPolicy {
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long)]
+        trust_dir: Option<PathBuf>,
+    },
+    /// Upload unsent redacted events and the signed chain head.
+    Upload {
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long)]
+        trust_dir: Option<PathBuf>,
+        #[arg(long, default_value_t = 500)]
+        limit: u64,
     },
 }
 
@@ -391,7 +446,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             db,
             trust_dir,
         }) => trust_install(&policy, &db, trust_dir),
+        Command::Policy(PolicyCmd::VerifySignature {
+            policy,
+            policy_pub,
+            key_id,
+        }) => policy_verify_signature(&policy, &policy_pub, &key_id),
         Command::Trust(cmd) => trust_cmd(cmd),
+        Command::Backend(cmd) => backend_cmd(cmd),
         Command::Audit(cmd) => audit_cmd(cmd),
         Command::Release(cmd) => release_cmd(cmd),
         Command::Service(cmd) => service_cmd(cmd),
@@ -585,6 +646,57 @@ fn trust_dir_or_default(trust_dir: Option<PathBuf>) -> Result<PathBuf> {
     }
 }
 
+fn policy_verify_signature(policy: &Path, policy_pub: &str, key_id: &str) -> Result<ExitCode> {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        trust::verify_signature_only(policy, policy_pub, key_id)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (policy, policy_pub, key_id);
+        bail!("policy signature verification is implemented on Linux and Windows");
+    }
+}
+
+fn backend_cmd(cmd: BackendCmd) -> Result<ExitCode> {
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = cmd;
+        bail!("backend sync is implemented on Linux and Windows");
+    }
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        match cmd {
+            BackendCmd::Enroll {
+                url,
+                token,
+                trust_dir,
+            } => {
+                backend::refuse_command_url(&url)?;
+                backend::enroll(&url, &token, &trust_dir_or_default(trust_dir)?)
+            }
+            BackendCmd::PullPolicy {
+                url,
+                policy,
+                db,
+                trust_dir,
+            } => {
+                backend::refuse_command_url(&url)?;
+                backend::pull_policy(&url, &policy, &db, &trust_dir_or_default(trust_dir)?)
+            }
+            BackendCmd::Upload {
+                url,
+                db,
+                trust_dir,
+                limit,
+            } => {
+                backend::refuse_command_url(&url)?;
+                backend::upload(&url, &db, &trust_dir_or_default(trust_dir)?, limit)
+            }
+        }
+    }
+}
+
 fn trust_install(policy: &Path, db: &Path, trust_dir: Option<PathBuf>) -> Result<ExitCode> {
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
@@ -643,8 +755,17 @@ fn audit_cmd(cmd: AuditCmd) -> Result<ExitCode> {
             AuditCmd::ExportHead { db, trust_dir, out } => {
                 trust::export_head(&db, &trust_dir_or_default(trust_dir)?, &out)
             }
-            AuditCmd::VerifyHead { head, trust_dir } => {
-                trust::verify_head(&head, &trust_dir_or_default(trust_dir)?)
+            AuditCmd::VerifyHead {
+                head,
+                trust_dir,
+                device_id,
+                public_key,
+            } => {
+                if let (Some(device_id), Some(public_key)) = (device_id, public_key) {
+                    trust::verify_head_public(&head, &device_id, &public_key)
+                } else {
+                    trust::verify_head(&head, &trust_dir_or_default(trust_dir)?)
+                }
             }
         }
     }

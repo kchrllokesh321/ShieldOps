@@ -33,6 +33,7 @@ type SampleEvent = {
 
 export function Console() {
   const [events, setEvents] = useState<SampleEvent[] | null>(null);
+  const [sample, setSample] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [explanation, setExplanation] = useState("");
@@ -51,6 +52,7 @@ export function Console() {
       .then((body) => {
         if (!cancelled) {
           setEvents(body.events ?? []);
+          setSample(body.sample !== false);
         }
       })
       .catch((reason: unknown) => {
@@ -120,8 +122,9 @@ export function Console() {
           <CardHeader>
             <CardTitle>Recorded agent activity</CardTitle>
             <CardDescription>
-              Sample observations for this console. Live queue upload is not
-              connected. Enforcement is unavailable.
+              {sample
+                ? "Sample observations for this console. The backend is not connected. Enforcement is unavailable."
+                : "Events uploaded by an enrolled device. Enforcement is unavailable."}
             </CardDescription>
           </CardHeader>
           <CardContent>
