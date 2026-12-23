@@ -215,19 +215,13 @@ fn downgrade_is_refused_and_failed_update_rolls_back() {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn administrator_recovery_installs_an_older_signed_version_and_audits() {
     if !is_admin() {
-        eprintln!("not executed: downgrade recovery needs root");
+        eprintln!("not executed: downgrade recovery needs an administrator");
         return;
     }
-    let dir = PathBuf::from(format!(
-        "/var/lib/shieldops-h4-recover-{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("dir");
+    let dir = workdir();
     let trust = dir.join("trust");
     init(&trust);
     let install = dir.join("install");
@@ -290,6 +284,7 @@ fn administrator_recovery_installs_an_older_signed_version_and_audits() {
 #[test]
 fn recovery_without_administrator_is_refused() {
     if is_admin() {
+        eprintln!("not executed: recovery refusal needs a process that is not an administrator");
         return;
     }
     let dir = workdir();
@@ -513,7 +508,11 @@ fn is_admin() -> bool {
             })
             .unwrap_or(false)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        platform_windows::probe().elevated
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         false
     }

@@ -6,9 +6,13 @@ cannot append to an installed binary. This host was not booted with systemd,
 so the unit file was shipped and installed up to `systemctl daemon-reload`,
 which failed because the service manager is not running. The crash restart
 was executed by starting the monitor again after the collector was killed.
-Windows service install, MSI, rpm, and a notarized macOS package were not
-built or run on this host. Monitoring remains observation only. This phase
-does not add blocking, WFP, a backend, or a dashboard. Phase H5 has not started.
+The elevated Windows retest of `eaba448` passed the unsigned, wrong-key,
+downgrade, and rollback cases, and `monitor_windows` passed. One H4 case
+failed because the test treated every Windows process as non-administrator.
+That test is fixed separately. Windows service install, MSI, rpm, and a
+notarized macOS package were not built or run on this host. Monitoring
+remains observation only. This phase does not add blocking, WFP, a backend,
+or a dashboard. Phase H5 has not started.
 
 ## What changed
 
@@ -89,10 +93,14 @@ removes the binary if verification fails.
 | rpm | not built. `rpmbuild` is not installed |
 | MSI | not built on this Linux host |
 | notarized pkg | not built. macOS live monitoring is not implemented |
+| Elevated Windows pull of `eaba448` | executed: fast-forward from `b19888d` to `eaba448`. `cargo build -p agentctl` succeeded |
+| Windows `h4_update` on `eaba448` | executed: unsigned and wrong-key refusal passed. Downgrade refusal and rollback passed. `recovery_without_administrator_is_refused` failed: the elevated process installed the older signed version, and the test expected exit 2 because `is_admin()` returned false on every Windows process |
+| Windows `monitor_windows` on `eaba448` | executed: 8 passed in 30.43s. The live restart printed `policy was not verified (signed version 1 does not match the accepted policy bytes)` |
 
 ## What this run does not show
 
 - A Windows service start, stop, or crash restart.
+- The unprivileged Windows recovery refusal. That case needs a process that is not elevated.
 - An MSI install.
 - systemd actually restarting the unit.
 - Enforcement. Observation mode still does not block.
