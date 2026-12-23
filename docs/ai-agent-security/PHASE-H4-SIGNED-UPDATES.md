@@ -1,6 +1,6 @@
 # Phase H4 — Service packaging and signed updates
 
-Status: implemented. Linux checks passed, including the signed-update tests,
+Status: implemented in `1a690c2`. Linux checks passed, including the signed-update tests,
 a forced collector crash and restart, and a root check that the `ubuntu` user
 cannot append to an installed binary. This host was not booted with systemd,
 so the unit file was shipped and installed up to `systemctl daemon-reload`,
