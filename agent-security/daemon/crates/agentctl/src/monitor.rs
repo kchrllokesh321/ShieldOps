@@ -168,6 +168,14 @@ pub fn status(state_dir: &Path) -> Result<ExitCode> {
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(ExitCode::from(2));
     }
+    if let Some(reason) = crate::health::gap_reason(state_dir) {
+        value["degraded"] = serde_json::json!(true);
+        value["error"] = serde_json::json!(format!(
+            "monitoring is degraded after {reason}; health checks have not passed"
+        ));
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(ExitCode::from(2));
+    }
     print!("{text}");
     if !text.ends_with('\n') {
         println!();
@@ -236,7 +244,8 @@ fn status_ready(state_dir: &Path, pid: u32) -> bool {
         return false;
     };
     value.get("pid").and_then(|v| v.as_u64()) == Some(u64::from(pid))
-        && value.get("running").and_then(|v| v.as_bool()) == Some(true)
+        && (value.get("running").and_then(|v| v.as_bool()) == Some(true)
+            || value.get("degraded").and_then(|v| v.as_bool()) == Some(true))
 }
 
 fn run_foreground(opts: MonitorOpts) -> Result<ExitCode> {
@@ -275,6 +284,7 @@ fn run_foreground(opts: MonitorOpts) -> Result<ExitCode> {
     crate::privilege::grant_engine_access(&opts.state_dir, &opts.db, &opts.policy)?;
     crate::privilege::grant_engine_trust_read(&opts.trust_dir)?;
     crate::integrity::refuse_untrusted_paths(&opts.state_dir, &opts.db, &opts.policy)?;
+    crate::update::refuse_tampered_binary(&opts.trust_dir)?;
     crate::trust::preflight(&opts.policy, &opts.trust_dir, &opts.db)?;
     fs::write(
         opts.state_dir.join("monitor.pid"),
@@ -336,10 +346,13 @@ fn spawn_roles(opts: &MonitorOpts, probe: &platform_linux::Probe) -> Result<Exit
     let engine_uid = crate::privilege::engine_uid().unwrap_or(u32::MAX);
     let admin = bind_admin(&opts.state_dir)?;
     let started = Instant::now();
+    let mut healthy_since = None;
+    let degraded = crate::health::gap_reason(&opts.state_dir).is_some();
     write_status(
         &opts.state_dir,
         &serde_json::json!({
-            "running": true,
+            "running": !degraded,
+            "degraded": degraded,
             "pid": std::process::id(),
             "collector_pid": collector.id(),
             "engine_pid": engine.id(),
@@ -347,7 +360,7 @@ fn spawn_roles(opts: &MonitorOpts, probe: &platform_linux::Probe) -> Result<Exit
             "mode": "observe",
             "enforcement": "unavailable",
             "lost": 0,
-            "trusted": true,
+            "trusted": crate::trust::sidecar_untrusted(&opts.db).is_none(),
             "db": opts.db,
             "trust_dir": opts.trust_dir,
             "probe": probe,
@@ -384,6 +397,7 @@ fn spawn_roles(opts: &MonitorOpts, probe: &platform_linux::Probe) -> Result<Exit
             let _ = collector.kill();
             let _ = collector.wait();
             let msg = format!("engine exited ({status}); monitoring is not healthy");
+            let _ = crate::health::record_gap(&opts.state_dir, "engine crash");
             write_failed_status(&opts.state_dir, &msg)?;
             bail!("{msg}");
         }
@@ -391,14 +405,22 @@ fn spawn_roles(opts: &MonitorOpts, probe: &platform_linux::Probe) -> Result<Exit
             let _ = engine.kill();
             let _ = engine.wait();
             let msg = format!("collector exited ({status}); monitoring is not healthy");
+            let _ = crate::health::record_gap(&opts.state_dir, "collector crash");
             write_failed_status(&opts.state_dir, &msg)?;
             bail!("{msg}");
         }
         let health = read_collector_health(&opts.state_dir);
+        crate::health::note_health(
+            &opts.state_dir,
+            health.0 == 0 && collector_reported_health(&opts.state_dir),
+            &mut healthy_since,
+        );
+        let degraded = crate::health::gap_reason(&opts.state_dir).is_some();
         write_status(
             &opts.state_dir,
             &serde_json::json!({
-                "running": health.0 == 0,
+                "running": health.0 == 0 && !degraded,
+                "degraded": degraded,
                 "pid": std::process::id(),
                 "collector_pid": collector.id(),
                 "engine_pid": engine.id(),
@@ -407,6 +429,9 @@ fn spawn_roles(opts: &MonitorOpts, probe: &platform_linux::Probe) -> Result<Exit
                 "enforcement": "unavailable",
                 "lost": health.0,
                 "events_seen": health.1,
+                "trusted": crate::trust::sidecar_untrusted(&opts.db).is_none(),
+                "db": opts.db,
+                "trust_dir": opts.trust_dir,
                 "probe": probe,
                 "note": "Observation only. Collector and engine are separate processes.",
             }),
@@ -472,6 +497,19 @@ fn serve_admin(listener: &std::os::unix::net::UnixListener) {
         }
         _ => {}
     }
+}
+
+fn collector_reported_health(state_dir: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(state_dir.join("collector.health.json")) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    value
+        .get("healthy")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
 }
 
 fn read_collector_health(state_dir: &Path) -> (u64, u64) {

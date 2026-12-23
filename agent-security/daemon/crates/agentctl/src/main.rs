@@ -20,6 +20,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
+mod health;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod integrity;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod ipc;
@@ -31,8 +33,10 @@ mod monitor_windows;
 mod pipeline;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod privilege;
+mod service;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod trust;
+mod update;
 
 const BUILTIN_CATALOG: &str = include_str!("../../../../policies/agent-catalog.yaml");
 
@@ -69,6 +73,12 @@ enum Command {
     /// Export and verify a device-signed audit chain head.
     #[command(subcommand)]
     Audit(AuditCmd),
+    /// Pack, verify, and apply a signed release. This is the update path.
+    #[command(subcommand)]
+    Release(ReleaseCmd),
+    /// Install or remove the observation service.
+    #[command(subcommand)]
+    Service(ServiceCmd),
 }
 
 #[derive(Subcommand)]
@@ -184,6 +194,60 @@ enum TrustCmd {
         #[arg(long)]
         trust_dir: Option<PathBuf>,
     },
+}
+
+#[derive(Subcommand)]
+enum ReleaseCmd {
+    /// Create the release signing key. The private key stays in the trust directory.
+    Init {
+        #[arg(long)]
+        trust_dir: Option<PathBuf>,
+    },
+    /// Write a signed package directory for one binary.
+    Pack {
+        #[arg(long)]
+        binary: PathBuf,
+        #[arg(long)]
+        version: u64,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        trust_dir: Option<PathBuf>,
+    },
+    /// Verify a package against the pinned release key.
+    Verify {
+        #[arg(long)]
+        package: PathBuf,
+        #[arg(long)]
+        trust_dir: Option<PathBuf>,
+    },
+    /// Install a verified package. A failed self-check restores the previous binary.
+    Apply {
+        #[arg(long)]
+        package: PathBuf,
+        #[arg(long)]
+        install_dir: Option<PathBuf>,
+        #[arg(long)]
+        trust_dir: Option<PathBuf>,
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// Administrator recovery that may install an older signed version.
+        #[arg(long)]
+        recover: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ServiceCmd {
+    /// Copy the binary into the install directory and register the service.
+    Install {
+        #[arg(long)]
+        install_dir: Option<PathBuf>,
+    },
+    /// Stop and remove the service registration. The install directory is left in place.
+    Uninstall,
+    /// Service entry point. Windows starts this from the service control manager.
+    Run,
 }
 
 #[derive(Subcommand)]
@@ -329,6 +393,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }) => trust_install(&policy, &db, trust_dir),
         Command::Trust(cmd) => trust_cmd(cmd),
         Command::Audit(cmd) => audit_cmd(cmd),
+        Command::Release(cmd) => release_cmd(cmd),
+        Command::Service(cmd) => service_cmd(cmd),
         Command::Catalog(CatalogCmd::Check { file }) => {
             let c = load_catalog(file.as_deref())?;
             println!("catalog OK: {} agents", c.agents.len());
@@ -456,6 +522,55 @@ fn monitor_cmd(cmd: MonitorCmd) -> Result<ExitCode> {
                 trust_dir,
             } => monitor_windows::engine(&policy, &db, &state_dir, catalog.as_deref(), &trust_dir),
         }
+    }
+}
+
+fn release_cmd(cmd: ReleaseCmd) -> Result<ExitCode> {
+    match cmd {
+        ReleaseCmd::Init { trust_dir } => update::init_key(&release_trust_dir(trust_dir)?),
+        ReleaseCmd::Pack {
+            binary,
+            version,
+            out,
+            trust_dir,
+        } => update::pack(&binary, version, &out, &release_trust_dir(trust_dir)?),
+        ReleaseCmd::Verify { package, trust_dir } => {
+            update::verify(&package, &release_trust_dir(trust_dir)?)
+        }
+        ReleaseCmd::Apply {
+            package,
+            install_dir,
+            trust_dir,
+            db,
+            recover,
+        } => update::apply(
+            &package,
+            &install_dir.unwrap_or_else(update::default_install_dir),
+            &release_trust_dir(trust_dir)?,
+            db.as_deref(),
+            recover,
+        ),
+    }
+}
+
+fn service_cmd(cmd: ServiceCmd) -> Result<ExitCode> {
+    match cmd {
+        ServiceCmd::Install { install_dir } => {
+            service::install(&install_dir.unwrap_or_else(service::default_install_dir))
+        }
+        ServiceCmd::Uninstall => service::uninstall(),
+        ServiceCmd::Run => service::run(),
+    }
+}
+
+fn release_trust_dir(trust_dir: Option<PathBuf>) -> Result<PathBuf> {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        Ok(trust_dir.unwrap_or_else(integrity::default_trust_dir))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        trust_dir.context("trust directory is required on this operating system")
     }
 }
 

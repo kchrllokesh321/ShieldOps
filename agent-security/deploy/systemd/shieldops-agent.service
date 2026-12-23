@@ -1,0 +1,16 @@
+[Unit]
+Description=ShieldOps AI Agent Security monitor
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/shieldops-agent/shieldops-agent monitor start --foreground --policy /etc/shieldops-agent/policy.yaml --db /var/lib/shieldops-agent/queue.db --state-dir /run/shieldops-agent --trust-dir /var/lib/shieldops-agent/trust
+Restart=on-failure
+RestartSec=2
+# The supervisor stays privileged so the collector can attach eBPF.
+# The engine is started as the shieldops account by the supervisor.
+# ProtectSystem and NoNewPrivileges are not set here: they would stop the
+# current collector from attaching. The privilege split stays inside the supervisor.
+
+[Install]
+WantedBy=multi-user.target

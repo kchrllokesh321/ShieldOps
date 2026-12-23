@@ -164,6 +164,14 @@ pub fn status(state_dir: &Path) -> Result<ExitCode> {
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(ExitCode::from(2));
     }
+    if let Some(reason) = crate::health::gap_reason(state_dir) {
+        value["degraded"] = serde_json::json!(true);
+        value["error"] = serde_json::json!(format!(
+            "monitoring is degraded after {reason}; health checks have not passed"
+        ));
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(ExitCode::from(2));
+    }
     print!("{text}");
     if !text.ends_with('\n') {
         println!();
@@ -231,7 +239,8 @@ fn status_ready(state_dir: &Path, pid: u32) -> bool {
         return false;
     };
     value.get("pid").and_then(|v| v.as_u64()) == Some(u64::from(pid))
-        && value.get("running").and_then(|v| v.as_bool()) == Some(true)
+        && (value.get("running").and_then(|v| v.as_bool()) == Some(true)
+            || value.get("degraded").and_then(|v| v.as_bool()) == Some(true))
 }
 
 fn run_foreground(opts: MonitorOpts) -> Result<ExitCode> {
@@ -274,6 +283,7 @@ fn run_foreground(opts: MonitorOpts) -> Result<ExitCode> {
     crate::privilege::grant_engine_access(&opts.state_dir, &opts.db, &opts.policy)?;
     crate::privilege::grant_engine_trust_read(&opts.trust_dir)?;
     crate::integrity::refuse_untrusted_paths(&opts.state_dir, &opts.db, &opts.policy)?;
+    crate::update::refuse_tampered_binary(&opts.trust_dir)?;
     crate::trust::preflight(&opts.policy, &opts.trust_dir, &opts.db)?;
     fs::write(
         opts.state_dir.join("monitor.pid"),
@@ -336,15 +346,23 @@ fn spawn_roles(opts: &MonitorOpts, probe: &platform_windows::Probe) -> Result<Ex
     fs::write(&collector_pid, format!("{}\n", collector.id()))?;
     platform_windows::grant_engine_read(&collector_pid).map_err(|e| anyhow::anyhow!("{e}"))?;
     let started = Instant::now();
+    let mut healthy_since = None;
     let admin_state = opts.state_dir.clone();
     thread::spawn(move || serve_admin(&admin_state));
     loop {
         grant_queue_files(&opts.db);
         let health = read_collector_health(&opts.state_dir);
+        crate::health::note_health(
+            &opts.state_dir,
+            health.healthy && health.lost == 0,
+            &mut healthy_since,
+        );
+        let degraded = crate::health::gap_reason(&opts.state_dir).is_some();
         write_status(
             &opts.state_dir,
             &serde_json::json!({
-                "running": health.healthy && health.lost == 0,
+                "running": health.healthy && health.lost == 0 && !degraded,
+                "degraded": degraded,
                 "pid": std::process::id(),
                 "collector_pid": collector.id(),
                 "engine_pid": engine.id(),
@@ -393,12 +411,14 @@ fn spawn_roles(opts: &MonitorOpts, probe: &platform_windows::Probe) -> Result<Ex
             let _ = collector.wait();
             let code = engine.try_wait().ok().flatten().unwrap_or(1);
             let msg = engine_exit_message(&opts.db, code, "monitoring is not healthy");
+            let _ = crate::health::record_gap(&opts.state_dir, "engine crash");
             write_failed_status(&opts.state_dir, &msg)?;
             bail!("{msg}");
         }
         if let Some(status) = collector.try_wait()? {
             let _ = engine.kill();
             let msg = format!("collector exited ({status}); monitoring is not healthy");
+            let _ = crate::health::record_gap(&opts.state_dir, "collector crash");
             write_failed_status(&opts.state_dir, &msg)?;
             bail!("{msg}");
         }

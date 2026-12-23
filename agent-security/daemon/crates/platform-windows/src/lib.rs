@@ -30,6 +30,8 @@ mod etw;
 mod host;
 #[cfg(windows)]
 mod pipe;
+#[cfg(windows)]
+mod service;
 
 pub use health::{SourceHealth, SourceState};
 pub use normalize::{NormalizeReject, Observation, normalize, normalize_observation};
@@ -192,6 +194,9 @@ pub use engine::{EngineChild, process_is_administrator, spawn_engine};
 
 #[cfg(windows)]
 pub use pipe::{PipeStream, connect_client, create_server, create_server_until, pipe_name};
+
+#[cfg(windows)]
+pub use service::{run_windows_service, set_service_state_dir};
 
 #[cfg(windows)]
 pub fn process_cpu_ms() -> u64 {

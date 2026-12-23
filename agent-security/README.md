@@ -24,7 +24,11 @@ here changes how `shieldops scan` builds or runs.
 > Signed policy, device identity, and signed audit heads from Phase H3 are
 > recorded in
 > [`docs/ai-agent-security/PHASE-H3-SIGNED-POLICY.md`](../docs/ai-agent-security/PHASE-H3-SIGNED-POLICY.md).
-> Live monitoring refuses an unsigned policy.
+> Signed updates, the service unit, and degraded restart after a collector
+> crash from Phase H4 are recorded in
+> [`docs/ai-agent-security/PHASE-H4-SIGNED-UPDATES.md`](../docs/ai-agent-security/PHASE-H4-SIGNED-UPDATES.md).
+> Live monitoring refuses an unsigned policy. Agent updates go through a
+> signed release, not an unsigned clone of `main`.
 
 ## What works today
 
@@ -114,6 +118,12 @@ sudo shieldops-agent monitor start --policy /etc/shieldops-agent/policy.yaml \
   --db /var/lib/shieldops-agent/queue.db --state-dir /run/shieldops-agent
 sudo shieldops-agent monitor status --state-dir /run/shieldops-agent
 sudo shieldops-agent monitor stop --state-dir /run/shieldops-agent
+
+# Signed update. An unsigned package, a package signed by another key, and a
+# downgrade are refused. `--recover` is the administrator downgrade path.
+sudo shieldops-agent release init
+sudo shieldops-agent release pack --binary ./target/debug/shieldops-agent --version 2 --out /var/lib/shieldops-agent/release-2
+sudo shieldops-agent release apply --package /var/lib/shieldops-agent/release-2 --db /var/lib/shieldops-agent/queue.db
 
 # Windows observation (elevated shell). Does not block. Copy the policy first.
 # monitor start refuses %TEMP% and any policy a non-administrator can rewrite.

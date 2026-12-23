@@ -17,6 +17,10 @@ set -e
 #  Private image scanning:
 #    Uses existing docker login credentials automatically.
 #    Prompts to login if credentials missing.
+#
+#  This script installs the container scanner. It is not the update path
+#  for the AI Agent Security module. That module updates only from a
+#  signed release verified by `shieldops-agent release apply`.
 # ─────────────────────────────────────────────
 
 RED='\033[0;31m'

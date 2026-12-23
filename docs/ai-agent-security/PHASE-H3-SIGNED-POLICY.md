@@ -4,7 +4,7 @@ Status: implemented in `7b49bd1`. Linux checks passed. The elevated Windows
 retest of `b19888d` passed the H3 trust tests, the `monitor_windows` tests,
 and a detached start, status, and stop after the installed policy was signed.
 Monitoring remains observation only. This phase does not add blocking, WFP, a
-backend, or a dashboard. Phase H4 has not started.
+backend, or a dashboard. Phase H4 is recorded separately.
 
 ## What changed
 

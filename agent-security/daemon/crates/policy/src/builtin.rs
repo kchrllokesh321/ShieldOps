@@ -17,6 +17,7 @@ pub fn protected_paths(os: TargetOs) -> (Vec<String>, Vec<String>) {
                 "/var/lib/shieldops-agent/**",
                 "/usr/bin/shieldops-agent*",
                 "/usr/sbin/shieldops-agent*",
+                "/usr/lib/shieldops-agent/**",
                 "/usr/lib/systemd/system/shieldops-agent*",
                 "/etc/systemd/system/shieldops-agent*",
                 "/etc/systemd/system/shieldops-agent*/**",
