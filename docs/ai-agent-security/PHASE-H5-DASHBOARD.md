@@ -1,6 +1,6 @@
 # Phase H5 — Dashboard, explanation, and enforcement review
 
-Status: implemented. The console is an observation display. It cannot start a
+Status: implemented in `9ff7e4a`. The console is an observation display. It cannot start a
 process, and it does not evaluate explanation text as policy. Enforcement
 hooks were not added. Status continues to say enforcement is unavailable.
 Live queue upload is not connected. The events on the console are sample
